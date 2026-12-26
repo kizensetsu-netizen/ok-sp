@@ -107,14 +107,18 @@ def settings(entry, **switches):
 
 
 class Info(dict):
-    """信息栏。history 另记每次写入，用来核对只提示一次。"""
-    def __init__(self):
+    """信息栏。战斗识别提示另记时刻，核对何时开始等候和恢复。"""
+    def __init__(self, sim):
         super().__init__()
+        self.sim = sim
         self.history = []
+        self.notices = []
 
     def show(self, key, value):
         self[key] = value
         self.history.append((key, value))
+        if key == '战斗识别':
+            self.notices.append([round(self.sim.now*1000), value])
 
 
 HUD = {'combat_clock': (930, 177), 'combat_objective': (160, 270), 'combat_e_key': (1768, 897),
@@ -131,6 +135,8 @@ SCENES = {
     'N': {**PARRY, **DODGE},                                        # 非战斗页面上的同款图标
     'U': {}, 'C': {},                                               # 画面不明；战后选卡
     'R': {'combat_clock': HUD['combat_clock']},                     # 只剩倒计时
+    'M': {'combat_clock': (*HUD['combat_clock'], .74)},
+    'F': {'combat_clock': (*HUD['combat_clock'], .739)},
     'I': {'combat_cinematic': (960, 360), 'combat_clock': HUD['combat_clock']},
     'J': {'combat_cinematic': (960, 360)},                          # 演出中倒计时消失
     'W': {'combat_objective_done': (100, 270)},                     # 目标完成
@@ -187,7 +193,7 @@ def play(entry, sequence, *, config=None, ocr_cost=.02, missing=(), local=(), at
     sim.pictures = sim.readings = 0
     pending = iter(sequence)
     scene = ['A']
-    shown = Info()
+    shown = Info(sim)
     window = SimpleNamespace(hwnd=7)
     config = config or settings(entry)
     happened = lambda name: event == name and sim.now >= at
@@ -397,6 +403,10 @@ def sequences():
     clock = frames('6A R') + [(t, 'R') for t in (6.2, 6.24, 8.2, 8.24, 12.2, 12.24, 13)]
     yield '只剩倒计时后恢复', clock + frames('4A 4P 6A 4D 6A C W', start=13.04), {}
     yield '倒计时消失后未恢复', clock + [(t, 'U') for t in (13.04, 25, 25.04)], {}
+    # 第 1 秒刚好达到 .74，第 7 秒略低。历练从第 1 秒起等满 12 秒，不能从第 7 秒重新算。
+    borderline = frames('6A F') + [(1, 'M'), (6.2, 'U'), (6.24, 'U'), (7, 'F')]
+    yield '倒计时匹配分刚好达标后降低', borderline + [
+        (t, 'U') for t in (8.2, 8.24, 12.2, 12.24, 13, 13.04, 19, 19.04)], {}
     # 演出帧先于常规战斗识别返回，不能只看 Player.clock。
     yield '演出中倒计时消失', frames('6A I') + [(6.2, 'I'), (6.24, 'I'), (7, 'I'), (7.04, 'J'),
                                          (12.24, 'J'), (19, 'J'), (19.04, 'J')], {}
@@ -414,12 +424,15 @@ def sequences():
 
 
 def record(entry, sequence, options):
-    sim, result, _ = play(entry, sequence, **options)
+    sim, result, shown = play(entry, sequence, **options)
     events = [f"{round(t*1000)}{'+' if kind == 'down' else '-'}{key}" for t, kind, key in sim.events]
     counts = Counter(key for _, kind, key in sim.events if kind == 'down')
     outcome = f'{type(result).__name__} {result}' if isinstance(result, Exception) else f'返回 {result}'
-    return {'按键毫秒': events, '按下次数': dict(counts), '结果': outcome,
-            '结束毫秒': round((sim.now-1)*1000), '取帧': sim.pictures, '读字': sim.readings}
+    row = {'按键毫秒': events, '按下次数': dict(counts), '结果': outcome,
+           '结束毫秒': round((sim.now-1)*1000), '取帧': sim.pictures, '读字': sim.readings}
+    if shown.notices:
+        row['战斗识别提示（毫秒，内容）'] = shown.notices
+    return row
 
 
 def write_baseline():
