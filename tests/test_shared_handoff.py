@@ -14,6 +14,7 @@ import numpy as np
 
 from src.daily_flow import extras, failure, reward_budget, stop_outcome
 from src.daily_flow.contracts import ActionPlan, ModuleResult, ModuleStatus
+from src.daily_flow.daily_resume import CheckpointStore
 from src.daily_flow.failure import redact
 from src.daily_flow.journal import ActionJournal, PendingOperationError
 from src.daily_flow.modules import coffee, coffee_business, coffee_idle, coffee_reward, vine, vine_reward
@@ -143,6 +144,7 @@ class DailyHandoffTests(unittest.TestCase):
         folder = TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         root = Path(folder.name)
+        self.store = CheckpointStore(root/'daily-resume.json')
         self.journal = lambda *a, **k: ActionJournal(root/'pending.json', root/'estate.txt')
 
     def play(self, key, cafe, *, limit=20, reserve=0, shared=True, stopped=False, **config):
@@ -163,6 +165,7 @@ class DailyHandoffTests(unittest.TestCase):
                 self.outcome = failure.Failure(LATER, '', failure.Kind.FINISHED, '做完了')
         later = BountyTask()
         daily = module.DailyUnifiedTask(executor=cafe.executor, app=None)
+        daily.checkpoint_store = self.store
         daily.config = {**daily.default_config, key: True, LATER: True, '保存执行报告': False, reward_budget.ENABLED: shared,
                         reward_budget.TRIP_LIMIT: limit, reward_budget.TRIP_RESERVE: reserve}
         cafe.executor.onetime_tasks = [extra, later]
@@ -237,6 +240,9 @@ class DailyHandoffTests(unittest.TestCase):
                 self.assert_handed_over(self.play(key, cafe, limit=300, reserve=70, **config), ModuleStatus.COMPLETED,
                                         '余额 80 扣除 20 后低于预留 70', '不再开下一局')
                 self.assertEqual((cafe.rounds, cafe.balance), (1, 80))
+                saved = self.store.load()
+                self.assertIsNotNone(saved)
+                self.assertEqual((saved.budget.idle_trip_used, saved.budget.idle_trip_remaining), (20, 10))
 
     def test_coffee_compares_the_price_of_the_same_stage(self):
         for price, limit, rounds in ((6, 12, 2), (6, 11, 1), (15, 40, 2)):

@@ -4,6 +4,7 @@ from tempfile import TemporaryDirectory
 import unittest
 
 from src.daily_flow import daily_resume as resume
+from src.daily_flow.daily_checkpoint_runtime import plan_order_and_digest
 from src.daily_flow.report import DailyReport
 from src.daily_flow.reward_budget import SharedBudget
 from src.daily_resume_dialog import format_resume_html, inspect_resume
@@ -110,6 +111,92 @@ class ResumeBudgetDecisions(unittest.TestCase):
         for free, expected in [((), ('mail',)), (('gift',), ('gift', 'mail'))]:
             plan = resume.decide_resume(None, mode='new_round', **args, free_override_modules=free)
             self.assertEqual(plan.runnable_module_ids, expected)
+
+    def test_report_keeps_unknown_energy_and_trip_reserve_on_resume(self):
+        config = {'跨任务共享预算': True, '共享精力上限': 120, '共享精力预留': 30,
+                  '共享空闲行程上限': 40, '共享空闲行程预留': 70}
+        shared = SharedBudget.start(config)
+        self.assertTrue(shared.energy.begin('e', 60, balance=180, authorized=60))
+        self.assertTrue(shared.energy.confirm_charge('e', 60, verified=True))
+        self.assertTrue(shared.idle_trip.begin('t', 20, balance=100, authorized=20))
+        self.assertTrue(shared.idle_trip.confirm('t', balance=80, verified=True))
+        self.store.save(resume.from_daily_report(
+            DailyReport.create(), self.order, cycle_key='day', account_digest='account_hash',
+            config_digest='plan_hash', budget=shared))
+        saved = self.store.load()
+        self.assertEqual((saved.budget.energy_used, saved.budget.energy_remaining), (60, None))
+        self.assertEqual((saved.budget.idle_trip_used, saved.budget.idle_trip_remaining), (20, 10))
+        plan = resume.decide_resume(saved, mode='resume', **self.keys, live_pending_records=(),
+                                    current_budget=shared, current_config=config)
+        self.assertEqual(plan.blocked_budget_modules, ('training', 'extra_hotel'))
+        self.assertEqual(plan.steps[-1].budget_remaining, 10)
+
+    def test_confirmation_without_either_amount_does_not_release_gifts(self):
+        order = ('mail', 'gift', 'extra_hotel')
+        cp = resume.from_daily_report(DailyReport.create(), order, cycle_key='day',
+                                      account_digest='account_hash', config_digest='plan_hash')
+        args = dict(self.keys, current_order=order, live_pending_records=(),
+                    current_budget={'enabled': True, 'confirmed': True})
+        self.store.save(cp)
+        model = inspect_resume(self.store, **args)
+        self.assertEqual(model.runnable_titles, ('邮件',))
+        self.assertFalse(model.can_execute_spending)
+        for mode in ('resume', 'new_round'):
+            with self.subTest(mode=mode):
+                plan = resume.decide_resume(cp, mode=mode, **args)
+                self.assertEqual(plan.runnable_module_ids, ('mail',))
+                self.assertEqual(plan.blocked_budget_modules, ('gift', 'extra_hotel'))
+
+    def test_missing_budget_only_allows_confirmed_free_steps(self):
+        for buy, chest, free in (
+                (True, True, ()), (None, None, ()), (False, False, ()),
+                (False, True, ('gift',)), (True, False, ('extra_hotel',)),
+                (False, False, ('gift', 'extra_hotel'))):
+            # 开关参与方案核对。只有调用方已核实免费，才传入免费项目。
+            config = {'邮件': True, '每日送礼': True, '希尔伯特旅馆': True, '跨任务共享预算': True}
+            hotel = {}
+            if buy is not None:
+                config['礼物不够就去买'] = buy
+            if chest is not None:
+                hotel['自动领取宝箱奖励'] = chest
+            order, digest = plan_order_and_digest(config, extra_configs={'extra_hotel': hotel})
+            cp = resume.from_daily_report(DailyReport.create(), order, cycle_key='day',
+                                          account_digest='account_hash', config_digest=digest)
+            self.store.save(cp)
+            args = dict(self.keys, current_order=order, current_config_digest=digest,
+                        current_config=config, live_pending_records=(), free_override_modules=free)
+            with self.subTest(buy=buy, chest=chest, free=free):
+                expected = ('mail', *free)
+                blocked = tuple(key for key in ('gift', 'extra_hotel') if key not in free)
+                model = inspect_resume(self.store, **args)
+                self.assertEqual(model.runnable_titles, tuple(i.title for i in cp.items if i.module_id in expected))
+                self.assertFalse(model.can_execute_spending)
+                for mode in ('resume', 'new_round'):
+                    plan = resume.decide_resume(cp, mode=mode, **args)
+                    self.assertEqual(plan.runnable_module_ids, expected)
+                    self.assertEqual(plan.blocked_budget_modules, blocked)
+
+    def test_free_override_never_bypasses_pending_gifts_or_chests(self):
+        order = ('mail', 'gift', 'extra_hotel')
+        cp = resume.from_daily_report(DailyReport.create(), order, cycle_key='day',
+                                      account_digest='account_hash', config_digest='plan_hash')
+        args = dict(self.keys, current_order=order, live_pending_records=('gift', 'hotel'),
+                    free_override_modules=('gift', 'extra_hotel'))
+        for mode in ('resume', 'new_round'):
+            plan = resume.decide_resume(cp, mode=mode, **args)
+            self.assertEqual(plan.blocked_pending_modules, ('gift', 'extra_hotel'))
+            self.assertEqual(plan.runnable_module_ids, ('mail',))
+
+    def test_zero_shared_limits_do_not_price_gifts_in_energy_or_trips(self):
+        config = {'跨任务共享预算': True, '共享精力上限': 0, '共享空闲行程上限': 0,
+                  '礼物不够就去买': True, '最多花多少古董币': 1000}
+        plan = resume.decide_resume(None, mode='new_round', live_pending_records=(),
+                                    current_budget=SharedBudget.start(config), current_config=config,
+                                    **dict(self.keys, current_order=('gift', 'extra_hotel', 'extra_coffee')))
+        self.assertEqual(plan.runnable_module_ids, ('gift',))
+        gift, hotel, coffee = plan.steps
+        self.assertEqual((gift.resource_kind, gift.budget_remaining), (None, None))
+        self.assertEqual((hotel.action, coffee.action), ('skip_budget_exhausted', 'skip_budget_exhausted'))
 
     def test_pending_iterator_is_read_once_and_blocks_related_modules(self):
         for mode in ('resume', 'new_round'):
