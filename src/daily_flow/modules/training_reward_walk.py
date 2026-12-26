@@ -27,6 +27,9 @@ def bearing(view):
 
 
 class RewardWalker(mw.Walker):
+    def _can_jump(self, sight, metres):
+        return False    # 量过转角后沿用宝箱绕行，只有未量到时的小步接近才试跳。
+
     def _blocked(self, bearing):
         end = super()._blocked(bearing)
         if not end:

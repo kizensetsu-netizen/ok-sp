@@ -1,5 +1,5 @@
 """#385 同一组标记、米数和中断，分别跑悬赏、狼人巡逻点、历练战后。只模拟画面和输入。
-主线对照用本文件的 BountyTests 和 HuntTests。狼人测到交给贴墙绕行为止，历练测到按 F 为止。
+狼人只测小地图对不上时的标记走法，测到交给贴墙绕行为止。历练测到按 F 为止。
 """
 from types import SimpleNamespace as NS
 import unittest
@@ -44,6 +44,12 @@ class Road:
     def info_set(self, *args):
         pass
 
+    def log_info(self, text):
+        pass
+
+    def in_world(self, view, _):
+        return view.page == 'reward_walk'
+
     def check_exit_policy(self):
         pass
 
@@ -59,7 +65,7 @@ class Road:
             raise RuntimeError(self.event)
 
     def press(self, key):
-        assert not self.held
+        assert self.held == ({'w'} if key == 'space' else set())
         self.held.add(key)
         self.walked += key == 'w'
         self.calls.append(key)
@@ -125,7 +131,7 @@ class Road:
             run.wait = lambda *args: True
             run.alarmed = lambda picture: picture == PROMPT
             run.along = self.along
-            return run.approach(10)
+            return run.approach_by_mark(10)
 
 
 class WalkCases:
@@ -133,7 +139,7 @@ class WalkCases:
     turn, steer = 1241, [('微调', 60)]
     finish, aside, wall, retry = [], ['d', '-d'], [], []
     lost_steps = ['d', '-d']*3 + ['a', '-a']*6
-    blocked = ['w', '-w']*2 + [('转向', 1600)]*5
+    start, interval = 90, 15
     limit, holds = 240, 41
 
     def play(self, *frames, first=marker(), event=None):
@@ -142,6 +148,7 @@ class WalkCases:
                 patch.object(turn_rate, 'TURN', turn_rate.TurnRate()), patch.object(turn_rate, 'ready', lambda *a: True), \
                 patch.object(hunt, 'monotonic', road.clock), patch.object(tr, 'monotonic', road.clock), \
                 patch.object(mw.Eyes, '__call__', lambda eyes: road.see()), \
+                patch.object(bounty.street_vision, 'watching', lambda frame: None), \
                 patch.object(bounty.ui, 'prompt', lambda picture, *a: picture == PROMPT), \
                 patch.object(tr.combat, 'run_combat', lambda *a, **kw: None):
             try:
@@ -185,8 +192,8 @@ class WalkCases:
         self.assertEqual(road.calls, self.blocked + self.wall)
 
     def test_walk_time_limit(self):
-        # 每 3.75 秒才近一米，始终有进展，走到时限还离得很远。
-        road = self.play(*(marker(0, 90-i//15) for i in range(1200)), first=marker(0, 90))
+        # 在判定受阻之前近一米，始终有进展，走到时限还离得很远。
+        road = self.play(*(marker(0, self.start-i//self.interval) for i in range(1200)), first=marker(0, self.start))
         self.assertIn(self.timeout, road.end)
         self.assertAlmostEqual(road.t, self.limit, delta=2)
         self.assertEqual(road.calls, ['w', '-w']*self.holds + self.wall)
@@ -200,16 +207,22 @@ class WalkCases:
                 self.assertEqual(road.calls, ['w', '-w'] + (self.retry if event == '失焦' else []))
 
 
+JUMPS = ['w', 'space', '-space', ('微调', 4032), 'space', '-space', '-w']
+
+
 class BountyTests(WalkCases, unittest.TestCase):
     entry, arrived = bounty, mw.ARRIVED
     steps = [1.5, .79, .79, .5, .21]
     seen_while_held = [True]*5 + [False]*4   # 看到对话提示
     retry = ['等']*30
+    blocked = ['w', '-w'] + JUMPS + [('转向', 1600)]*5
     lost, stuck, timeout = '看不到目标标记', '反复转动', '超过 240 秒'
 
 
 class HuntTests(WalkCases, unittest.TestCase):
     entry, arrived = hunt, 0
+    start, interval, holds = 110, 10, 45    # 2.5 秒近一米，超过 2.7 秒会试跳
+    blocked = JUMPS + ['w', '-w'] + [('转向', 1600)]*5
     steps = [1.5, .79, .79, .5]
     seen_while_held = [True]*5 + [False]*3   # 进入 5 米内，没等到外圈变红
     wall = [('贴墙', 1)]

@@ -335,7 +335,7 @@ class BusyTests(unittest.TestCase):
                 def see():
                     boxes.append(game.play(1))
                     return marker_walk.Sight(game.now, len(boxes), None if boxes[-1] else 0., None if boxes[-1] else 60)
-                end = marker_walk.walk_to(game.driver, see, lambda: None, arrived=lambda sight: sight.frame > 8)
+                end = marker_walk.walk_to(game.driver, see, lambda: None, arrived=lambda sight: sight.frame > 8, jump=self.fail)
                 self.assertEqual((end.action, sum(boxes)), (marker_walk.ARRIVED, 1))
                 self.assertEqual(game.hands.log, [('down', 'w'), ('up', 'w'), *ANSWER, ('down', 'w'), ('up', 'w')])
 

@@ -1,7 +1,7 @@
 """自动刷狼人：照「侦破高危人员」的地图一个巡逻点接一个走，小地图外圈变红就追到跟前，按住右键把那个方向的人挨个看过去，
 对上了就揭发、打完，再按设置领奖励，然后去下一个巡逻点。
 
-街上藏着的有狼人、蜡尸、女妖三种，都装成路人在巡逻点附近走动，不一定在。没有固定路线，每一步只看当前画面。
+街上藏着的有狼人、蜡尸、女妖三种，都装成路人在巡逻点附近走动，不一定在。传送落脚处对得上就照走过的路走。
 12-25 在国服实机跑过：4K 全屏和 2K 窗口里揭发并打完八个，4K 下领奖两次；1080p 窗口和夜里还没有跑过。"""
 from dataclasses import dataclass
 from math import dist, inf, sin
@@ -10,14 +10,17 @@ from time import monotonic
 from src.daily_flow import reward_budget, turn_rate
 from src.daily_flow.contracts import ActionPlan
 from src.daily_flow.key_runtime import hold_keys
-from src.daily_flow.modules import bounty_ui as ui, combat, fight_icon, street_ui
+from src.daily_flow.modules import bounty_ui as ui, combat, fight_icon, street_map, street_ui
 from src.daily_flow.modules.bounty import AGAIN, FIGHT, FIGHT_LOST, BountyRun
 from src.daily_flow.modules.marker_vision import PATROL, Stillness, find_marker
-from src.daily_flow.modules.marker_walk import ARRIVED, Eyes, Limits, Sight, Walker, walk_to, wrap
+from src.daily_flow.modules.marker_walk import ARRIVED, LAND, SLANT, Eyes, Limits, Sight, Walker, walk_to, wrap
 from src.daily_flow.modules.reward_types import HOME, MENU
+from src.daily_flow.modules.street_ground import Ground
+from src.daily_flow.modules.street_routes import Route
 from src.daily_flow.modules.street_ui import SPOTS
-from src.daily_flow.modules.street_vision import (BESIDE, FAR, GOLD, LOCK, NEAR, RED, Ring, can_expose, read_ring,
+from src.daily_flow.modules.street_vision import (BESIDE, FAR, GOLD, LOCK, NEAR, PLAIN, RED, Ring, can_expose, read_ring,
                                                   targeted, watching)
+from src.daily_flow.modules.street_way import DRIFT, WATCH, Way
 from src.resolution import scale_point
 
 LIMIT, CLAIMS, WHERE = '抓几个就停', '领取次数', '去哪些巡逻点'
@@ -32,12 +35,12 @@ CHEAPEST, DEAREST = 10, 20  # 领一次最少、最多花多少空闲行程；�
 WORTH = 1000
 SAME = 12                   # 两次认出的「领取」相差不到这么多像素，算同一个按钮（12-25 两次实领，光标移上去前后最多差 2）
 AT, GONE = 5, 25            # 离巡逻点这么多米算到了；标记走到约 15 米内会消失，最后读到的在 GONE 以内也算
-LINGER = 25, 90             # 在一个巡逻点附近最少、最多找多少秒，活动范围越大找得越久
+LINGER, LAP = 15., 60.      # 在一个巡逻点附近找多少秒：以前到了以后才看到的人，九个里七个在头 14 秒；有现成的一圈就走完它，最多多少秒
 PACES = 15, 60              # 找的时候每趟最少、最多往外走多少米，也看活动范围
-NEARBY, WIDE = .8, 40       # 活动范围有这么多米算大片，走进它的几成以内就开始找
 BROAD, ROUND = 75, 25.      # 绕着巡逻点走时让它在侧面多少度；绕不开一排房子时贴着走多少秒
 SPEED, LEG = 4.2, 6.        # 走路每秒多少米（12-25 实机量过）；按一次 W 最多几秒
-NEARER = 140.               # 这么多秒没有离巡逻点再近 10 米，就算走不到，去下一个；太短会来不及绕过一排房子
+NEARER = 100., 140.         # 这么多秒没有离巡逻点再近 10 米，就算走不到，去下一个：自己找路时、照标记走时；太短会来不及绕过一排房子
+STRAIGHT, SHARP, LOST, CLOSE = 4, 45, 3., 20.   # 差不到这么多度就不转；超过这么多度，松开 W 站着转；小地图这么多秒对不上，改照标记走；离得够近而这么多秒没有更近，就算走不进去
 STUCK, ASIDE = 1., 80       # 按着 W 而画面不动，这么多秒算被挡住；被挡住、走回来以后都转这么多度，换个方向
 ABOUT = {FAR: 14, NEAR: 5, BESIDE: 2}       # 尖角只分远近两档，走路时各按这么多米算
 KEEP, CHASE = 3., 45.       # 外圈暂时看不出方向（漏读一张，或人走出了范围），还照原来的方向走这么多秒；最多追多少秒
@@ -68,6 +71,25 @@ class Ambushed(Exception):
     """走着走着，有别的敌人扑上来开打了。"""
 
 
+class Still:
+    """绕圈、找人和追尖角没有连续米数。和上次走开的地方比，慢走的小步也要累加。"""
+
+    def __init__(self):
+        self.ground, self.picture = Ground(), Stillness()
+        self.anchor, self.seen, self.still = None, -inf, False
+
+    def __call__(self, frame):
+        now = monotonic()
+        at, quiet = self.ground(frame, now), self.picture(frame)
+        if at is None:
+            return quiet or self.still and now-self.seen <= WATCH
+        self.seen = now
+        self.still = self.anchor is not None and dist(self.anchor, at[:2]) <= DRIFT
+        if not self.still:
+            self.anchor = at[:2]
+        return self.still
+
+
 class HuntRun(BountyRun):
     """一轮抓捕。等画面、点击、传送和退回大世界都沿用自动悬赏的做法。"""
     NAME, KEY = '自动刷狼人', 'street'
@@ -86,6 +108,7 @@ class HuntRun(BountyRun):
         self.sure = None                    # 转角核对过没有：None 还没有，False 是两张画面比不出来，照原来的比例转
         self.aim_factor, self.aimed = 1., []        # 按住右键时，同样的移动量转的是平时的几倍；最近几次转了多少、尖角变了多少
         self.panel = None                   # 能揭发时的画面，右侧写着他是哪一种
+        self.departure = self.patrol = None     # 刚传送去哪个点；找人时接着走的路线和地面
 
     def frame(self):
         frame = super().frame()
@@ -122,6 +145,7 @@ class HuntRun(BountyRun):
 
     def already_near(self, asked, cancel, confirm):
         """人已经比最近的思维图钉离得近：不传送，盯住这个目标，从这里走过去。"""
+        self.departure = None
         self.act(lambda: self.click('cancel', cancel), asked, lambda frame: street_ui.spot(frame, self.task), '点了「取消」没有反应')
         state = lambda frame: {True: 'on', False: 'off'}.get(street_ui.tracked(frame, self.task))
         if self.wait(state, 3, '高危人员地图上没有「追踪」') == 'off':
@@ -234,25 +258,185 @@ class HuntRun(BountyRun):
             if left:
                 self.task.sleep(PACE)
 
-    def approach(self, reach):
+    def approach(self, reach, until=None):
         """照标记往巡逻点走，路上外圈变红也算走到；reach 是伪装者在它周围多少米以内活动。返回离它还有几米：走到跟前是 0；
-        大片区域进了八成就停，小片区域它在房子中间走不进去也停，都是这时的距离。一直没有走近算走不到，为 None。"""
-        last, best, end, side = None, inf, monotonic()+NEARER, 1
-        enough = NEARBY*reach if reach >= WIDE else AT
-        self.sure = None        # 玩家随时可能动一下鼠标，每次出发都核对
+        它在房子中间走不进去也停，是这时的距离。一直没有走近算走不到，为 None。
+
+        找人时传入截止时间 until，沿原路接着走。红圈返回 True，到时返回 False，定位丢了或走不通返回 None。"""
+        searching = until is not None
+        if searching:
+            route, ground = self.patrol
+            route.circle()
+        else:
+            spot, self.departure = self.departure, None
+            self.sure = None        # 玩家随时可能动一下鼠标，每次出发都核对
+            if not self.wait(self.marked, 3):
+                return 0            # 看不到标记，说明就在旁边
+            route = Route(str(spot) if spot else None, self.journal.path.with_name('street-routes.json'), self.say)
+            ground = Ground()
+        self.check_turn()
+        way = Way(read_map=None if searching else street_map.read)
+        note = ''
+        last, best, now = None, inf, monotonic()
+        end, placed, shown, result = now+NEARER[0], now, now, inf
+        at = facing = sent = bend = None        # 自己在哪；上一张画面的朝向；上一次什么时候转的视角、转之前朝哪、转多少单位；松开 W 后要转多少单位
+
+        began, walked = now, 0.             # 只累计按着 W 的时间，定位偶尔对不上时松键等，不把等待算进去
+
+        def look(walking=False):
+            """看一张新画面，往该走的方向转一点。该松开 W 了返回 True。"""
+            nonlocal last, best, end, placed, shown, result, at, facing, sent, bend, note, marker, lost, close
+            frame, now = self.frame(), monotonic()
+            lost = not self.walkable(frame)
+            if searching and not lost:
+                # 找人时巡逻标记会消失，仍要看清外圈。
+                ring = read_ring(frame)
+                lost = ring is None
+            if lost:
+                way.landing = None             # 先松键。一张认不出不算数，外面再等两秒看看
+                return True
+            marker, at = find_marker(frame, self.task, kind=PATROL), ground(frame, now)
+            if at:
+                placed = now
+                way.mark(at, *(marker.bearing, marker.metres) if marker else ())
+                last = way.far
+                if route:
+                    route.locate(at, marker)
+            if last is not None and last <= best-10:
+                best, end = last, now+NEARER[0]
+            shown = now if marker else shown
+            # 标记快到跟前会消失，路上冒出别的事件时也会换掉，照记着的地方接着走；小地图偶尔几张对不上，停下等一等
+            close = last is not None and now-placed < LOST
+            near = now-shown >= 3 if last is None else last <= AT or last <= GONE and marker is None and at is None    # 一直没读到距离的，标记没了就在旁边
+            if searching:
+                if ring.color == RED:
+                    result = True
+                elif now >= until:
+                    result = False
+                elif now-placed >= LOST:
+                    result = None
+            elif near or self.alarmed(frame) or last is not None and last <= reach and now >= end-NEARER[0]+CLOSE:
+                result = round(last) if marker and last is not None and AT < last <= reach else 0
+            elif now >= end or now-shown >= LOST and not close:
+                result = 0 if last is not None and last <= GONE else None
+            if result is not inf or at is None or marker is None and not searching and not close:
+                way.landing = None             # 丢了标记或定位就松键，恢复时不补跳
+                return True
+            stops, walls = len(way.stops), len(way.walls)
+            # 巡逻点在小地图外圈时只有方向也能确认不在跟前。两种距离只要有一个近就不跳。
+            allowed = (last is None or last > AT) and (not marker or marker.metres is None or marker.metres > AT)
+            angle = way.jump(walked+now-start, at, allowed, lambda: street_ui.can_climb(frame, self.task)) if walking else None
+            if angle is not None:
+                self.jump(frame, angle)
+                sent = None
+            if way.landing is not None:
+                return False
+            if marker is None and not searching and last is not None and last <= GONE and len(way.walls) > walls:
+                result = 0                      # 剩下几步有东西挡着，这里就算到了
+                return True
+            heading = None
+            if route and route.path:
+                heading = route.turn(at, len(way.walls) > walls, searching or last is not None and last <= max(GONE, reach))
+                if heading is not None:
+                    way.slant = SLANT if marker and wrap(marker.bearing-heading) > 0 else -SLANT
+                    heading = way.aside(at, heading)
+            if searching and heading is None:
+                result = None
+                return True
+            if route and route.arrived:
+                result = round(last) if marker else 0       # 去程走完了，接下来绕圈找人
+                return True
+            if len(way.stops) > stops and note != '这里过不去，换条路':
+                note = '这里过不去，换条路'
+                self.task.log_info(note)
+            turning, facing = facing is not None and abs(wrap(at[2]-facing)) > 2, at[2]
+            if not turning and (sent is None or now-sent[0] >= PACE):
+                if heading is None:
+                    heading = way.turn(now, at, frame, marker.bearing if marker else way.side(at))
+                turn = self.checked(heading, at, sent)
+                if way.note and way.note != note:
+                    self.task.log_info(way.note)
+                note = way.note
+                units = turn_rate.TURN.units(turn) if abs(turn) >= STRAIGHT else 0
+                if abs(turn) > SHARP or abs(units) > 20000:
+                    bend = units
+                    return True
+                if units:
+                    self.native.view_turn(units, self.guard)
+                sent = monotonic(), at[2], units        # 看完画面、想好往哪走也要零点几秒：从真的转的时候算起
+            return False
+        marker, lost, close = None, False, False
+        look()
+        while result is inf:
+            if lost:
+                if not self.wait(lambda f: self.walkable(f) and (not searching or read_ring(f) is not None), 2):
+                    if searching and self.wait(self.walkable, 0):
+                        return None             # 只是外圈一直认不出，换个找法
+                    raise RuntimeError('没有确认能自由走动的大世界画面，已停下')
+                way.rest()
+                look()
+                continue
+            if at is None or marker is None and not searching and not close:
+                if monotonic()-placed >= LOST and marker is not None and not searching:
+                    self.task.log_info('小地图对不上，照标记的方向走')
+                    if route and route.path:
+                        route.fail()
+                    return self.approach_by_mark(reach, last)
+                if marker is None:
+                    way.rest()
+                look()
+                continue
+            if bend:
+                if searching and until-monotonic() <= PACE+turn_rate.SETTLE:
+                    return False
+                way.rest()
+                self.shift(bend)
+                sent, bend = (monotonic(), at[2], bend), None
+                self.task.sleep(turn_rate.SETTLE)
+            facing, placed = None, monotonic()
+            start = placed
+            self.native.activity_keys(('w',), LEG, self.guard, release_when=lambda: look(True))
+            walked += monotonic()-start
+        if route and not searching:
+            if result is None:
+                if route.path:
+                    route.fail()
+            elif at and last is not None and last <= max(GONE, reach):
+                route.remember(monotonic()-began, reach)
+                if route.path and route.lap and not route.lost:
+                    self.patrol = route, ground
+        return result
+
+    def walkable(self, frame):
+        return self.world(frame) and not watching(frame)
+
+    def checked(self, degrees, at, sent):
+        """要转 degrees 度之前，先看上一次真的转了多少：和想的不一样就改比例；看不出来的，这次最多转 40 度。"""
+        rate = turn_rate.TURN
+        if sent and sent[2]:
+            expected, actual = sent[2]*rate.value, wrap(at[2]-sent[1])
+            if abs(wrap(actual-expected)) > max(8, .3*abs(expected)) and (abs(expected) > 40 or not rate.learn(sent[2], actual)):
+                return max(-40, min(40, degrees))
+        return degrees
+
+    def approach_by_mark(self, reach, last=None):
+        """认不出自己走到了哪里时的走法：照标记直着走，走不动就往旁边绕，两边轮着来。返回的和 approach 一样。"""
+        best, end, side = inf, monotonic()+NEARER[1], 1
 
         def near(sight):
             nonlocal last, best, end
             last = last if sight.metres is None else sight.metres
             if last is not None and last <= best-10:
-                best, end = last, monotonic()+NEARER
+                best, end = last, monotonic()+NEARER[1]
             return (self.alarmed(sight.picture) or monotonic() >= end
-                    or last is not None and (last <= enough or sight.bearing is None and last <= GONE))
+                    or last is not None and (last <= AT or sight.bearing is None and last <= GONE))
         while monotonic() < end:
             if not self.wait(self.marked, 3):
                 return 0        # 看不到标记，说明就在旁边
             self.check_turn()
-            way = walk_to(self.native, Eyes(self.frame, self.task, PATROL), self.guard, Walker(Limits(total=240.)), near)
+            # 对不上小地图时，画面里的动作也会变。按住 W 快 3 秒仍没近一米就试跳。
+            way = walk_to(self.native, Eyes(self.frame, self.task, PATROL), self.guard, Walker(Limits(idle=2.7)), near,
+                          jump=self.jump)
             if last is not None and AT < last <= reach and self.wait(self.marked, 0):
                 return last
             if way.action == ARRIVED and monotonic() < end:
@@ -263,16 +447,18 @@ class HuntRun(BountyRun):
 
     def along(self, side, until):
         """让巡逻点一直在左手边（side 为 1）或右手边，绕着它走。外圈变红、到时间、走到它跟前或怎么也走不动就停。"""
-        still, count, seen = Stillness(), 0, monotonic()
+        still, count, seen = Still(), 0, monotonic()
 
         def see():
             nonlocal count, seen
             frame, now, count = self.frame(), monotonic(), count+1
             marker = find_marker(frame, kind=PATROL)
             seen = now if marker else seen
-            return Sight(now, count, (marker.bearing+side*BROAD+180) % 360-180 if marker else 0, 20, still(frame), rough=marker is None,
-                         arrived=now >= until or now-seen > 1 or self.alarmed(frame), picture=frame)      # 标记一秒看不到才算到了跟前
-        return walk_to(self.native, see, self.guard, Walker(Limits(total=300., idle=1e9)))
+            # 20 只用来控制步长。图标在小地图外圈时没有米数，进圈后用实际距离排除近点。
+            close = marker is None or marker.metres is not None and marker.metres <= AT
+            return Sight(now, count, (marker.bearing+side*BROAD+180) % 360-180 if marker else 0, 20, still(frame), rough=close,
+                         arrived=now >= until or now-seen > 1 or self.alarmed(frame), picture=frame, by_motion=True)
+        return walk_to(self.native, see, self.guard, Walker(Limits(total=300., idle=1e9)), jump=self.jump)
 
     def visit(self, spot):
         """去一个巡逻点找人，抓到一个就走。"""
@@ -298,6 +484,7 @@ class HuntRun(BountyRun):
 
     def search(self, spot):
         """走到巡逻点，在附近找。路上或附近外圈红了就去抓，抓到为止。没走到返回 False。"""
+        self.patrol = None
         while True:
             self.say(f'去{spot}')
             far = self.approach(spot.reach)
@@ -308,8 +495,10 @@ class HuntRun(BountyRun):
                 break
             if self.chase(spot):
                 return True
+            if self.patrol:
+                break
         self.say(f'在{spot}附近找')
-        until = monotonic()+min(LINGER[1], LINGER[0]+2*spot.reach)
+        until = monotonic()+(LAP if self.patrol else LINGER)
         while monotonic() < until and self.stroll(spot, until, far > 0):
             if self.chase(spot) or self.met >= TRIES:
                 break
@@ -339,6 +528,12 @@ class HuntRun(BountyRun):
         """在巡逻点周围找。外圈变红返回 True，到时间返回 False。
         around：巡逻点多半在一片房子中间，伪装者是绕着房子走的，就也绕着它走，慢慢往里收；走不通就掉头，到了跟前就往外走一段再绕。
         不用绕的，往外走一段，照标记走回来，转个方向再走，一趟趟像花瓣。"""
+        if self.patrol:
+            began = monotonic()
+            found = self.approach(spot.reach, until)
+            if found is not None:
+                return found
+            self.patrol, until = None, min(until, began+LINGER)         # 走了一圈没看到人，多半就不在这里
         side = 1
         while not self.wait(self.alarmed, 1):
             if monotonic() >= until:
@@ -356,16 +551,29 @@ class HuntRun(BountyRun):
         return True
 
     def ahead(self, seconds):
-        """往前走，外圈变红、被挡住就停。被挡住时返回 True。"""
-        still, since = Stillness(), None
+        """往前走，外圈变红就停。跳不过去返回 True，让找人的一方换方向。"""
+        still, since, jumps, blocked = Still(), None, 0, False
 
         def halt():
-            nonlocal since
+            nonlocal since, jumps, blocked
             frame, now = self.frame(), monotonic()
-            since = (since or now) if still(frame) else None
-            return self.alarmed(frame) or since is not None and now-since >= STUCK
+            if self.alarmed(frame):
+                return True
+            if not still(frame):
+                since = None
+                return False
+            since = now if since is None else since
+            if now-since < (LAND if jumps else STUCK):
+                return False
+            marker = find_marker(frame, kind=PATROL)
+            if jumps == 2 or marker and marker.metres is not None and marker.metres <= AT:
+                blocked = True
+                return True
+            self.jump(frame, SLANT if jumps else 0)
+            jumps, since = jumps+1, now
+            return False
         self.native.activity_keys(('w',), seconds, self.guard, release_when=halt)
-        return since is not None and monotonic()-since >= STUCK
+        return blocked
 
     def face(self, color=RED, offset=0):
         """转到外圈尖角所指的方向，让它落在正前方右边 offset 度，返回转之前的外圈。"""
@@ -378,7 +586,7 @@ class HuntRun(BountyRun):
     def follow(self, color, there):
         """照外圈的尖角走过去，there(画面, 外圈) 说到了就停，返回走路的结果。"""
         self.face(color)
-        still, count, ring, seen = Stillness(), 0, None, 0.
+        still, count, ring, seen = Still(), 0, None, 0.
 
         def see():
             nonlocal count, ring, seen
@@ -389,8 +597,8 @@ class HuntRun(BountyRun):
             else:
                 ring = Ring(color, ring.reach) if ring and now-seen <= KEEP else None
             return Sight(now, count, None if ring is None else ring.angle or 0, ring and ABOUT[ring.reach], still(frame),
-                         rough=ring is not None and ring.angle is None, arrived=there(frame, ring), picture=frame)
-        return walk_to(self.native, see, self.guard, Walker(Limits(total=CHASE)))
+                         rough=ring is not None and ring.angle is None, arrived=there(frame, ring), picture=frame, by_motion=True)
+        return walk_to(self.native, see, self.guard, Walker(Limits(total=CHASE, idle=CHASE)), jump=self.jump)
 
     # ---- 抓 ----
     def catch(self, spot):
@@ -673,6 +881,7 @@ class HuntRun(BountyRun):
             if spot is None:
                 return self.finish('选的巡逻点走完一圈了')
             if self.select(here, spot):
+                self.departure = spot
                 self.depart(*self.wait(self.offered, 5, '地图上没有「快速移动」或「前往」'))
                 self.visit(spot)
             else:

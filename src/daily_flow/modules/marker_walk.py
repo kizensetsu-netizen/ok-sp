@@ -4,10 +4,10 @@
 walk_to 把决定交给现有的输入函数。方位和距离目前由 marker_vision 从画面读出，以后有了地图定位，
 由坐标算出同样两个数即可，这里不用改。用法：
 
-    end = walk_to(native, Eyes(capture, task, BOUNTY), guard, arrived=lambda sight: 有宣战提示(sight.picture))
+    end = walk_to(native, Eyes(capture, task, BOUNTY), guard, arrived=lambda sight: 有宣战提示(sight.picture), jump=jump)
     if end.action != ARRIVED: 停下并告诉用户 end.reason
 
-跑动速度取自录像；绕行长度和各项时限只在 tests/marker_walk_sim.py 的模拟里试过，待实机校准。
+跑动速度取自录像；绕行已在街上实测，跳跃时机还需实机校准。
 """
 import time
 from dataclasses import dataclass, field, replace
@@ -18,6 +18,7 @@ from src.daily_flow.modules.marker_vision import QUEST, Stillness, find_marker
 
 TURN = 'turn'            # 松键，按 step 横移鼠标转视角，右为正
 WALK = 'walk'            # 按住 W 往前走，边走边看新画面，最多 seconds 秒
+JUMP = 'jump'            # 按着 W 短按空格，step 是先转多少度
 STEP = 'step'            # 离目标近或取帧慢：按 W 走 seconds 秒，松键再看
 SIDE = 'side'            # 松键，按 step 下 D 横着挪开，负数按 A
 LOOK = 'look'            # 松键，等下一张新画面
@@ -25,6 +26,8 @@ ARRIVED = 'arrived'
 STOP = 'stop'            # 松键并放弃，reason 说明原因
 
 SPEED = 7.               # 录像里跑动最快约每秒 7 米：估算该按多久，也用来判断读数是否可能
+LAND = 1.                # 跳起后跑多久再判断有没有过去
+SLANT = 25               # 第二跳偏向一侧多少度
 DETOUR = ((60, 1.2), (75, 2.4), (90, 4.5), (100, 7.), (120, 10.))  # 每次绕行偏离目标的角度和前进秒数
 ASIDE = 1, 2, -6         # 标记被远处的另一个标记盖住时每次挪几下。实机里单独一下约 1 米，13 米外的目标就错开了
 
@@ -55,23 +58,34 @@ class Sight:
     rough: bool = False          # 方位只是粗估，不用来修正转角
     arrived: bool | None = None  # 调用方的到达判断；None 表示没有另外的判断，只看距离
     picture: object = field(default=None, repr=False, compare=False)   # 这张画面，供调用方判断用
+    by_motion: bool = False      # 沿街绕圈或追尖角时只有远近档，看画面有没有继续移动
 
 
 @dataclass(frozen=True)
 class Intent:
     action: str
     reason: str
-    step: int = 0                # TURN：横移量；WALK：边走边微调的横移量；SIDE：挪几下
-    seconds: float = 0.          # WALK、STEP：最多按住 W 多久
+    step: int = 0                # TURN、WALK：横移量；JUMP：偏转角度；SIDE：挪几下
+    seconds: float = 0.          # WALK、STEP、JUMP：最多按住 W 多久
 
     @property
     def release(self):
         """执行前须松开 W。"""
-        return self.action != WALK
+        return self.action not in (WALK, JUMP)
 
 
 def stop(reason):
     return Intent(STOP, reason)
+
+
+def jump_forward(native, guard, log, angle=0):
+    """只在按住 W 的回调里用，转向和空格各自再检查一次能否输入。"""
+    guard()
+    if angle:
+        native.view_turn(max(-20000, min(20000, turn_rate.TURN.units(angle))), guard)
+    guard()
+    log('被挡住，跳一下')
+    native.activity_keys(('space',), .07, guard)
 
 
 def start_gain():
@@ -96,6 +110,8 @@ class Walker:
         self.extra = 0.                          # 上一小步没有变近（目标自己在走），下一步多走这么多秒
         self.detour = None                       # [方向, 角度, 剩余秒数, 已转到位]
         self.side, self.tries, self.blocked_at = 1, 0, None
+        self.jump_at = self.landing = None       # 起跳时离目标多远；什么时候再看是否被挡
+        self.jumps = self.moving = 0             # 同一处已经跳了几次；这一段走动了多少秒
         self.lean, self.asides = 1, 0            # 先往哪一侧挪；为了看到标记已经挪过几次
         self.error = self.way = 0
         self.stale = self.near = self.nudged = self.passed = self.turns = self.misses = 0
@@ -117,6 +133,7 @@ class Walker:
         """标记或距离看不到：松键等一会儿，再往旁边挪几次，仍看不到就停下。
 
         任务标记和目标在同一方向时会叠在一起，图标和距离都认不出；挪开一两米，近的目标就和远处的标记错开了。"""
+        self.landing = None                     # 丢标后重新看是否受阻，不补跳
         self.blind = t if self.blind is None else self.blind
         if self.asides < len(ASIDE) and t-self.blind >= self.limits.hidden:
             step, self.blind, self.asides = ASIDE[self.asides]*self.lean, None, self.asides+1
@@ -139,6 +156,8 @@ class Walker:
                 return None
             self.leg = self.best = self.blocked_at = self.detour = None   # 目标换了，从头计
             self.tries = self.passed = 0
+            self.jump_at = self.landing = None
+            self.jumps = 0
         self.jumped = []
         self.metres, self.read_at = sight.metres, sight.t
         self.best = sight.metres if self.best is None else min(self.best, sight.metres)
@@ -162,7 +181,25 @@ class Walker:
     def _restart(self):
         """开始新的一段直走。"""
         self.detour, self.leg = None, self.metres
-        self.pushed = self.held_still = self.extra = 0.
+        self.pushed = self.held_still = self.extra = self.moving = 0.
+
+    def _can_jump(self, sight, metres):
+        return metres is not None and metres > 5 and not sight.rough
+
+    def _jump(self, sight):
+        angle = 0
+        if not self.detour:
+            if not self.jumps:
+                self.side = -1 if sight.bearing < 0 else 1
+            else:
+                angle = self.side*SLANT
+            self.jumps += 1
+            self.jump_at = self.metres
+        # 短步走时不能按整秒跑过目标，之前被挡时多加的步长也不再用。
+        seconds = round(min(LAND, (self.metres-self.limits.arrive+.5)/SPEED), 2)
+        self.landing = sight.t+seconds
+        self.pushed = self.held_still = self.moving = self.extra = 0.
+        return self._send(Intent(JUMP, '被挡住，跳一下', step=angle, seconds=seconds))
 
     def _blocked(self, bearing):
         """换边绕行，一次比一次远。比上次被挡处近 5 米以上才算绕过去了，重新从头计。"""
@@ -176,7 +213,7 @@ class Walker:
         if self.tries > len(DETOUR):
             return self._end(stop(f'左右绕行 {len(DETOUR)} 次仍被挡住，离目标 {self.metres} 米，已停下'))
         self.detour = [self.side, *DETOUR[self.tries-1], False]
-        self.pushed = self.held_still = 0.
+        self.pushed = self.held_still = self.moving = 0.
         return None
 
     def _close(self, sight):
@@ -217,6 +254,7 @@ class Walker:
         if self.done is not None:
             return self.done
         if last is not None and (sight.frame <= last.frame or sight.t <= last.t):
+            self.landing = None
             self.stale += 1
             if self.stale >= 5:
                 return self._end(stop('画面一直没有更新，已松键停下'))
@@ -228,7 +266,7 @@ class Walker:
         self.start = sight.t if self.start is None else self.start
         if sight.arrived:
             return self._end(Intent(ARRIVED, '到达提示已出现'))
-        if sent.action in (WALK, LOOK) and passed:
+        if sent.action in (WALK, JUMP, LOOK) and passed:
             self.lag += (passed-self.lag)*.5
         if sight.t-self.start >= lim.total:
             left = '' if self.metres is None else f'，离目标还有 {self.metres} 米'
@@ -245,13 +283,17 @@ class Walker:
             self.extra = self.extra/2 if metres < before else min(.6, self.extra+.15)
         # 走动中偶尔漏读一两张不停步，读数对不上则先松键核实。绕行时目标在画面外，可能一直没有距离，
         # 按时间走完这一侧。都不算进展。
-        if metres is None and not self.detour and (sent.action != WALK or self.jumped or sight.t-self.read_at > 1):
+        if metres is None and not self.detour and (
+                self.landing is not None or sent.action != WALK or self.jumped or sight.t-self.read_at > 1):
+            self.landing = None
             if abs(sight.bearing) > lim.swerve:
                 self.blind = None
                 return self._turn(sight.bearing, '对准目标')   # 先把目标转到画面里，距离才看得到
             return self._blind(sight.t, '读不到目标距离')
         if metres is not None:
             self.blind, self.asides = None, 0
+            if self.landing is None and self.jump_at is not None and metres <= self.jump_at-5:
+                self.jumps, self.jump_at = 0, None
             # 只看距离时要连着两张都近；核对那一下目标可能又走开一步。
             self.near = self.near+1 if metres <= lim.arrive+(self.near > 0 and sight.arrived is None) else 0
             if self.near:
@@ -259,17 +301,36 @@ class Walker:
         if self.leg is None:
             self._restart()
 
-        # 只有读到更近的距离才算进展。
+        # 起跳和转向也会让画面动，等落地后再决定。途中一直看新画面，接近目标就交回原来的小步走。
+        failed = False
+        if self.landing is not None:
+            if sight.t < self.landing and metres is not None and metres > 5:
+                return self._send(Intent(WALK, '跳过后继续走', seconds=round(max(.12, self.landing-sight.t), 2)))
+            self.landing = None
+            failed = metres is not None and metres > 5 and (
+                sight.still if sight.by_motion or self.detour else metres >= self.jump_at)
+            held = 0.
+
         self.pushed += held
         self.held_still = self.held_still+held if sight.still else 0.
+        if not sight.still:
+            self.moving += held
+            if sight.by_motion and not self.detour and self.moving >= 2:
+                self.jumps = 0
         if metres is not None and metres < self.leg:
             self.leg, self.pushed, self.held_still = metres, 0., 0.
+        can_jump = self._can_jump(sight, metres)
         if self.detour:
             self.detour[2] -= held
-            if self.detour[2] <= 0 or self.held_still >= lim.stuck:
+            if can_jump and self.held_still >= lim.stuck and self.moving >= lim.stuck:
+                self.detour[2] = 0                   # 已沿侧面走出一段，又被挡住。只试一次就重新对准目标
+                return self._jump(sight)
+            if failed or self.detour[2] <= 0 or self.held_still >= lim.stuck:
                 self._restart()                      # 这一侧走完或也被挡住，重新对准目标
-        elif self.held_still >= lim.stuck or self.pushed >= lim.idle:
-            ended = self._blocked(sight.bearing)
+        elif failed or self.held_still >= lim.stuck or self.pushed >= lim.idle:
+            if can_jump and self.jumps < 2 and (failed or not sight.by_motion or self.held_still >= lim.stuck):
+                return self._jump(sight)
+            ended = self._blocked(self.side if failed else sight.bearing)
             if ended:
                 return ended
         elif held and (abs(sight.bearing) > 100 or self.metres >= self.leg+5):
@@ -326,11 +387,12 @@ class Eyes:
         return Sight(t, self.count, marker.bearing, marker.metres, still, marker.rough, picture=picture)
 
 
-def walk_to(native, see, guard, walker=None, arrived=None):
+def walk_to(native, see, guard, walker=None, arrived=None, *, jump):
     """照 Walker 的决定走到目标，返回 ARRIVED 或 STOP。
 
     see() 取一张新画面并认成 Sight；取不到时可抛异常，按键由 activity_keys 退出时松开。
     guard 与其他任务相同，用户接管、失焦或 F10 时抛异常。
+    jump(画面, 偏转角度) 只在按着 W 时调用，由调用方核对大世界和观察状态。
     arrived(sight) 是调用方自己的到达判断，每张新画面问一次，返回 True 立即停下；
     给了它就以它为准，走到 3 米内它仍为 False 时会小步靠近，几次后仍没有就停手。"""
     walker = walker or Walker()
@@ -341,19 +403,28 @@ def walk_to(native, see, guard, walker=None, arrived=None):
             sight = replace(sight, arrived=bool(arrived(sight)))
         return walker.decide(sight, walking)
     return follow(native, look, guard, lambda step, check: native.hotel_turn_step(step, check),
-                  lambda step, check: native.hotel_steer(step, check))
+                  lambda step, check: native.hotel_steer(step, check), lambda step: jump(walker.last.picture, step))
 
 
-def follow(native, look, guard, turn, steer):
-    """执行每张新画面的决定。原地转向和持键纠偏由各入口按自己的步长发送。"""
+def follow(native, look, guard, turn, steer, jump=None):
+    """执行每张新画面的决定。原地转向和持键纠偏由各入口按自己的步长发送；会给出 JUMP 的入口要传 jump。"""
     intent = look()
     while intent.action not in (ARRIVED, STOP):
         guard()
         following = None
         if intent.action == TURN:
             turn(intent.step, guard)
-        elif intent.action == STEP:
-            native.activity_keys(('w',), intent.seconds, guard, release_when=lambda: False)
+        elif intent.action in (STEP, JUMP):
+            # 近处或取帧慢时和小步走一样，松键再认图，避免认图期间走过头。
+            first = intent.action == JUMP
+
+            def step():
+                nonlocal first
+                if first:
+                    first = False
+                    jump(intent.step)
+                return False
+            native.activity_keys(('w',), intent.seconds, guard, release_when=step)
         elif intent.action == SIDE:
             for _ in range(abs(intent.step)):
                 native.activity_keys(('d' if intent.step > 0 else 'a',), .12, guard)
@@ -361,7 +432,9 @@ def follow(native, look, guard, turn, steer):
             def release():
                 nonlocal following
                 following = look(walking=True)
-                if following.action == WALK and following.step:
+                if following.action == JUMP:
+                    jump(following.step)
+                elif following.action == WALK and following.step:
                     steer(following.step, guard)
                 return following.release
             native.activity_keys(('w',), intent.seconds, guard, release_when=release)

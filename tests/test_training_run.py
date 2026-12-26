@@ -312,6 +312,43 @@ class TrainingRunTest(unittest.TestCase):
                 self.assertTrue(all(y-x>=2 for x,y in zip(moved,moved[1:])))
                 self.assertFalse(self.journal.has_pending())
 
+    def test_a_blocked_walk_to_the_chest_jumps_only_when_still_far(self):
+        for metres, walls in ((5, 0), (6, 1), (12, 1), (12, 2), (12, 0)):
+            with self.subTest(metres=metres, walls=walls):
+                chest = tr.Scene('reward_walk', reward_marker=(960, 330), reward_distance=metres)
+                state, now, inputs, notes = [self.first], [0.], [], []
+                self.task.sleep = lambda dt: now.__setitem__(0, now[0]+dt)
+                self.task.log_info = notes.append
+
+                def keys(keys, seconds, guard, release_when=None):
+                    guard()
+                    inputs.append(keys[0])
+                    if keys == ('space',):
+                        self.assertEqual(seconds, .07)
+                        if walls:
+                            state[0] = (tr.Scene('reward_prompt') if inputs.count('space') == walls
+                                        else tr.replace(chest, reward_distance=7))
+                    elif release_when:
+                        self.assertLessEqual(seconds, (state[0].reward_distance-3)/tr.SPEED)
+                        self.assertFalse(release_when())
+                        self.assertEqual(release_when(), state[0].page == 'reward_prompt')
+                        self.task.sleep(seconds)
+                    elif keys == ('f',):
+                        raise RuntimeError('已看到领取提示')
+                native = SimpleNamespace(activity_keys=keys, view_turn=lambda units, guard: inputs.append('转向'),
+                                         click_client=lambda *_: state.__setitem__(0, tr.Scene('battle')))
+                with (patch.object(tr, 'monotonic', lambda: now[0]),
+                      patch.object(tr.combat, 'run_combat', new=lambda *a, **k: state.__setitem__(0, chest)),
+                      self.assertRaisesRegex(RuntimeError, '已看到领取提示' if walls else '无进展')):
+                    tr.execute(self.task, native, Mock(), self.journal, lambda _: state[0], lambda: None)
+                steps = ['w']*tr.NEAR_STALL_CAP
+                expected = steps if metres <= 5 else steps+['w', 'space', 'w', '转向', 'space']
+                if walls:
+                    expected = (steps+['w', 'space'])*walls+['f']
+                self.assertEqual(inputs, expected)
+                self.assertEqual(notes, ['被挡住，跳一下']*expected.count('space'))
+                self.assertFalse(self.journal.has_pending())
+
     def test_approach_separate_direction_budgets_and_centered_forward(self):
         now = [0.]
         self.task.sleep = lambda dt: now.__setitem__(0, now[0]+dt)
@@ -586,6 +623,15 @@ class TrainingRunTest(unittest.TestCase):
         self.assertFalse(tr._same_view(scene('list'),scene('travel',501)))
         for page in ('difficulty','enter','single','double','result'):
             self.assertFalse(tr._same_view(scene(page),scene(page,501)))
+
+    def test_no_chest_approach_while_observing(self):
+        import numpy as np
+        frame = np.zeros((1080,1920,3),np.uint8)
+        chest = tr.Scene('reward_walk', reward_marker=(960, 330))
+        with (patch.object(tr, 'observe_reward_marker', new=lambda *a, **k: chest),
+              patch.object(tr, 'read_region_words', new=lambda *a: ['12m']),
+              patch.object(tr, 'watching', new=lambda frame: 'aim')):
+            self.assertEqual(tr.recognize(frame, self.task, lambda *a: None, True).page, 'unknown')
 
     def test_marker_and_clock_gate_movement(self):
         import numpy as np

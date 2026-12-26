@@ -15,6 +15,25 @@ from tests.child_agent_fakes import FakeAgentClient, WireClient
 
 
 class TrainingTurnTests(unittest.TestCase):
+    def test_jump_while_running_releases_space_before_w_even_on_stop(self):
+        from src.daily_flow.modules.marker_walk import jump_forward
+        for stop in (False, True):
+            adapter, client, _ = make_adapter()
+            with self.subTest(stop=stop), patch.object(rt, '_f10_pressed', return_value=False):
+                driver = adapter.foreground_input()
+                def guard():
+                    if stop and 'space' in driver._held_keys:
+                        raise RuntimeError('按下 F10')
+                def jump():
+                    jump_forward(driver, guard, lambda text: None, 25)
+                    return True
+                with self.assertRaisesRegex(RuntimeError, 'F10') if stop else nullcontext():
+                    driver.activity_keys(('w',), 1., guard, release_when=jump)
+                self.assertEqual([(cmd, args['key']) for cmd, args in client.calls if cmd in ('key_down', 'key_up')],
+                                 [('key_down', 'w'), ('key_down', 'space'), ('key_up', 'space'), ('key_up', 'w')])
+                self.assertEqual(client.state['down'], [])
+                self.assertFalse(driver._held_keys)
+
     def test_child_chest_turns_follow_measured_rate(self):
         from src.daily_flow import turn_rate
         driver = SimpleNamespace(size=(1920, 1080))

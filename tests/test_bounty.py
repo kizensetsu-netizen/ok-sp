@@ -348,7 +348,7 @@ class Game:
         assert picture() is self
         self.rated += 1
 
-    def walk(self, native, see, guard, *, arrived):
+    def walk(self, native, see, guard, *, arrived, jump):
         guard()
         assert self.rated == 1, '每次走之前核对一次转角'
         self.rated = 0

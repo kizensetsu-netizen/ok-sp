@@ -11,6 +11,7 @@ from src.daily_flow.modules.bounty_ui import find, read
 from src.daily_flow.modules.map_travel import panel_open
 from src.daily_flow.modules.reward_types import MENU
 from src.daily_flow.key_vision import f_prompt
+from src.daily_flow.ocr import region_is
 
 CITY, AFFAIRS, MAP = '城中动向', '万能事务', '高危人员地图'
 TITLE_AREA = (20, 10, 520, 110)         # 页名；地图上是区名和「探索度」
@@ -56,6 +57,11 @@ SPOTS = (Spot('狼人', '福荣区', 1229.5, 450.3, 12), Spot('蜡尸', '丰草�
          Spot('狼人', '教堂北区', 1774.9, 309.7, 28), Spot('蜡尸', '教堂北区', 1979.7, 536.6, 81),
          Spot('蜡尸', '教堂南区', 1580.7, 782.3, 89), Spot('女妖', '教堂南区', 1618.6, 965.2, 47),
          Spot('蜡尸', '福荣区', 1338.8, 660.6, 22), Spot('女妖', '福荣区', 1331.6, 526.7, 15))
+
+
+def can_climb(frame, task):
+    """右下角空格键左边的两个字，平时写「跳跃」。"""
+    return region_is(frame, task, (1768, 895, 1819, 925), '翻越')
 
 
 def page(frame, task):

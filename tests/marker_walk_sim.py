@@ -30,6 +30,8 @@ class Case:
     name: str
     target: tuple                  # (横向, 纵深) 米；角色起点 (0,0)，朝向 0 度
     walls: tuple = ()              # 每面墙是一条线段 ((x1,z1),(x2,z2))
+    low: tuple = ()                # 可以跳过的墙
+    missed: int = 0                # 前几次跳没有效果
     height: float = 0.             # 目标比脚下高多少米
     yaw: float = 0.
     gain: float = 1.               # 实际转角与程序起始估计之比
@@ -74,6 +76,8 @@ class World:
         self.yaw = case.yaw
         self.v, self.down = 0., False
         self.frames = self.jumps = 0
+        self.airborne = 0.
+        self.leaps = []
         self.seen = self.before = None
         self.calls, self.path = [], [(0., 0.)]
         self.violations = self.blind_walk = 0
@@ -84,7 +88,7 @@ class World:
         """碰到墙就沿法线退出来，因此斜着走会贴墙滑行。"""
         for _ in range(4):
             hit = False
-            for (ax, az), (bx, bz) in self.c.walls:
+            for (ax, az), (bx, bz) in self.c.walls + (() if self.t < self.airborne else self.c.low):
                 size = (bx-ax)**2+(bz-az)**2
                 k = max(0., min(1., ((x-ax)*(bx-ax)+(z-az)*(bz-az))/size))
                 nx, nz = x-ax-k*(bx-ax), z-az-k*(bz-az)
@@ -169,6 +173,12 @@ class World:
         return fresh
 
     # ---- 输入 ----
+    def view_turn(self, units, guard):
+        guard()
+        self.violations += not self.down or not 0 < abs(units) <= 20000
+        self.calls.append(('turning', units))
+        self.yaw += units*TURNED*self.c.gain/2
+
     def hotel_turn_step(self, step, guard):
         self.violations += type(step) is not int or step == 0 or abs(step) > 1600
         guard()
@@ -183,8 +193,16 @@ class World:
         self.yaw += step*TURNED*self.c.gain
 
     def activity_keys(self, keys, seconds, guard, release_when=None):
-        self.violations += keys not in (('w',), ('a',), ('d',)) or not driver_accepts(keys, seconds, release_when)
+        self.violations += keys not in (('w',), ('a',), ('d',), ('space',)) or not driver_accepts(keys, seconds, release_when)
         guard()
+        if keys == ('space',):
+            self.violations += not self.down or seconds != .07 or self.distance() <= 5
+            self.calls.append(('space', seconds))
+            self.leaps.append((self.t, self.yaw, self.x, self.z))
+            if len(self.leaps) > self.c.missed:
+                self.airborne = self.t+.5
+            self.advance(seconds)
+            return
         if keys != ('w',):
             return self.shuffle(1 if keys == ('d',) else -1)
         self.calls.append(('w', seconds))
@@ -207,11 +225,13 @@ class World:
 def run(case, walker=None):
     world, walker = World(case), walker or mw.Walker()
     tip = None if case.tip is None else lambda sight: sight.picture <= case.tip
-    intent = mw.walk_to(world, world.see, lambda: None, walker, tip)
+    def jump(picture, angle):
+        mw.jump_forward(world, lambda: None, lambda text: None, angle)
+    intent = mw.walk_to(world, world.see, lambda: None, walker, tip, jump=jump)
     return dict(arrived=intent.action == mw.ARRIVED, reason=intent.reason, seconds=round(world.t, 1),
                 left=round(world.distance(), 1), nearest=round(world.nearest, 1), turns=sum(k == 'turn' for k, _ in world.calls),
                 holds=sum(k == 'w' for k, _ in world.calls), calls=world.calls, gain=walker.gain,
-                violations=world.violations, blind_walk=world.blind_walk, path=world.path)
+                violations=world.violations, blind_walk=world.blind_walk, path=world.path, leaps=world.leaps)
 
 
 def mirror(case):
@@ -220,6 +240,7 @@ def mirror(case):
     return replace(case, name=case.name+'（镜像）', target=flip(case.target), yaw=-case.yaw, flip=-case.flip,
                    side=-case.side, stroll=flip(case.stroll), cover=None if case.cover is None else -case.cover,
                    walls=tuple((flip(a), flip(b)) for a, b in case.walls),
+                   low=tuple((flip(a), flip(b)) for a, b in case.low),
                    moved=(case.moved[0], flip(case.moved[1])) if case.moved else ())
 
 
@@ -249,6 +270,8 @@ def cases():
         Case('方位读数抖动', (30, 60), noise=4.),
         Case('小地图认不出，目标在身后', (10, -40), no_map=True),
         Case('一根柱子挡路', (0, 40), walls=(wall(-.6, 15, .6, 15),)),
+        Case('矮墙挡路', (2, 40), low=(wall(-5, 15, 5, 15),)),
+        Case('第一跳没跳过', (2, 40), low=(wall(-5, 15, 5, 15),), missed=1),
         Case('短墙挡路', (2, 40), walls=(wall(-5, 15, 5, 15),)),
         Case('长墙，只有右侧能过', (3, 40), walls=(wall(-60, 15, 14, 15),)),
         Case('长墙，只有左侧能过', (3, 40), walls=(wall(-14, 15, 60, 15),)),

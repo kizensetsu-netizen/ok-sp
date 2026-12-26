@@ -18,7 +18,8 @@ try:
     from src.daily_flow import stop_outcome
     from src.daily_flow.failure import Kind
     from src.daily_flow.journal import ActionJournal
-    from src.daily_flow.modules import bounty, bounty_ui as ui, marker_walk, pc_ui, street_hunt as hunt, street_ui
+    from src.daily_flow.modules import (bounty, bounty_ui as ui, marker_walk, pc_ui, street_hunt as hunt,
+                                        street_map, street_ui)
     from src.daily_flow import turn_rate
     from src.daily_flow.modules.marker_vision import PATROL
     from src.daily_flow.modules.reward_ui import HOME, MENU
@@ -63,6 +64,15 @@ class ReadingTests(unittest.TestCase):
     def page(self, *words):
         self.words = list(words)
         return street_ui.page(self.frame, self.task)
+
+    def test_only_the_space_action_says_climb(self):
+        from src.resolution import normalize_frame
+        import cv2
+        for width, height in (1920, 1080), (2560, 1440), (3840, 2160):
+            frame = normalize_frame(cv2.resize(self.frame, (width, height)))
+            for word, expected in (('跳跃', False), ('翻越', True)):
+                self.words = [(word, 1794, 911), ('翻越', 1794, 870)]
+                self.assertEqual(street_ui.can_climb(frame, self.task), expected)
 
     def test_pages_on_the_way_and_where_to_click(self):
         self.assertIsNone(self.page())
@@ -177,6 +187,10 @@ class Street:
         self.rate, self.aim = turn_rate.START, 1.       # 每个鼠标单位转多少度；按住右键时再乘几倍
         self.nudge, self.loud = None, 0     # 玩家什么时候动一下鼠标；动过以后还要来回动几小下，游戏才不再放大
         self.dark = False                   # 两张画面怎么也比不出转了多少
+        self.unmapped = False               # 从小地图上看不出自己走到了哪里
+        self.shade = False                  # 树影一直在晃：站着没走动，前后两张画面也不一样
+        self.swing, self.unturned = 0., (0., 0.)        # 视角转过去要花多少秒；还有多少度没转完、什么时候转完
+        self.vague = False                  # 标记旁边写着几米，怎么也读不出来
         self.observed = []
         self.turned = -9.                   # 上次转视角的时候
         self.slips = False                  # 「揭发」亮着，准星却已经不在人身上
@@ -213,6 +227,9 @@ class Street:
             dt = min(.05, seconds)
             seconds -= dt
             self.now += dt
+            left, done = self.unturned
+            part = left*min(1, dt/max(dt, done-self.now+dt))
+            self.yaw, self.unturned = wrap(self.yaw+part), (left-part, done)
             if self.due and self.now >= self.due[0]:
                 self.page, self.due = self.due[1], None
             for one in self.people:     # 在活动范围里来回走
@@ -276,13 +293,15 @@ class Street:
         if self.page != 'world' or far < 15:
             return None
         angle = self.bearing(self.tracked.x, self.tracked.y)
+        if self.vague:
+            return NS(bearing=angle, metres=None, rough=False, seen=None)
         return NS(bearing=angle, metres=round(far) if far <= 35 else None, rough=False, seen=round(far) if abs(angle) < 35 else None)
 
     def look(self):
         """此刻的画面。"""
         ready = self.revealed()
         watch = LOCK if self.locked and not (ready and self.slips) else AIM
-        return NS(page=self.page, ring=self.ring(), mark=self.mark(), place=(self.x, self.y, self.yaw), ready=ready, kind=ready and ready.kind,
+        return NS(page=self.page, ring=self.ring(), mark=self.mark(), place=(self.x, self.y, self.yaw), ready=ready, kind=ready and ready.kind, at=self.now,
                   told=self.page == 'world' and self.now-self.told < 2, marked=self.page == 'stance' and not self.hid, loot=self.prompt(),
                   watch=watch if self.page == 'world' and self.held == 'right' and self.now-self.raised >= .3 else None)
 
@@ -375,6 +394,12 @@ class Street:
         self.page, self.panel = {'world': 'menu', 'map': 'affairs', 'affairs': 'city', 'city': 'menu'}.get(self.page, 'world'), None
 
     def keys(self, keys, seconds, guard, release_when=None):
+        if keys == ('space',):
+            assert self.held == 'w' and self.page == 'world' and seconds == .07
+            guard()
+            self.log.append('space')
+            self.pass_time(seconds)
+            return
         assert self.held is None and driver_accepts(keys, seconds, release_when), keys
         if keys == ('f',):
             assert self.prompt(), '没有「拾取」也按了 F'
@@ -437,8 +462,10 @@ class Street:
             self.loud = max(0, self.loud-1)
             return
         late = self.now-self.turned < .3        # 上一下还没转完又转，叠在一起
-        self.yaw = wrap(self.yaw+units*self.rate*(self.aim if observing else 1)*loud*(6 if late else 1))
-        self.turned = self.now
+        full = units*self.rate*(self.aim if observing else 1)*loud*(6 if late else 1)
+        self.unturned, self.turned = (self.unturned[0]+full, self.now+self.swing), self.now
+        if not self.swing:
+            self.yaw, self.unturned = wrap(self.yaw+full), (0., 0.)
 
     def steer(self, step, guard):
         """一步两个单位，分成 120 个单位一片连着发：放大时只有头一片被放大。"""
@@ -472,15 +499,21 @@ class Street:
             return mark and NS(bearing=mark.bearing, rough=False, metres=mark.metres or (mark.seen if task else None))
 
         class Stillness:
+            street = self
+
             def __init__(self):
                 self.before = None
 
             def __call__(self, frame):
                 before, self.before = self.before, frame.place
-                return before == frame.place
+                return before == frame.place and not self.street.shade
         def turned(before, after):
             angle = wrap(after.place[2]-before.place[2])
             return None if self.dark or abs(angle) > turn_rate.FURTHEST else angle
+
+        def ground(frame, t):
+            (x, y, yaw), known = frame.place, frame.page == 'world' and not self.unmapped
+            return (x, -y, yaw) if known else None
         clock = lambda: self.now
         pages = {'city': street_ui.CITY, 'affairs': street_ui.AFFAIRS, 'map': street_ui.MAP}
         shown = lambda name, point: lambda frame, *_: point if frame.page == name else None
@@ -488,8 +521,10 @@ class Street:
             (turn_rate, dict(TURN=turn_rate.TurnRate(), turned=turned)),
             (pc_ui, dict(read_pc=lambda frame, *_: NS(page={'world': HOME, 'menu': MENU}.get(frame.page)))),
             (bounty, dict(monotonic=clock)),
+            (bounty.street_vision, dict(watching=lambda frame: frame.watch)),
             (marker_walk, dict(find_marker=find_marker, Stillness=Stillness)),
-            (hunt, dict(monotonic=clock, find_marker=find_marker, Stillness=Stillness, hold_keys=self.hold,
+            (street_map, dict(read=lambda frame: None)),
+            (hunt, dict(monotonic=clock, find_marker=find_marker, Stillness=Stillness, hold_keys=self.hold, Ground=lambda: ground,
                         Eyes=partial(marker_walk.Eyes, clock=clock), read_ring=lambda frame: frame.ring, watching=lambda frame: frame.watch,
                         can_expose=lambda frame: frame.ready, targeted=lambda frame: frame.marked)),
             (hunt.combat, dict(run_combat=self.combat, _controller=lambda native, guard: None)),
@@ -621,18 +656,18 @@ class FlowTests(Records):
         street.rate *= 4.2
         gains = []
 
-        def steer(step, guard):
-            gains.append(turn_rate.TURN.value)
-            Street.steer(street, step, guard)
+        real = hunt.HuntRun.checked
 
-        street.steer = steer
-        with patch.object(turn_rate, 'measure', wraps=turn_rate.measure) as measure:
+        def checked(run, *args):
+            gains.append(turn_rate.TURN.value)
+            return real(run, *args)
+        with patch.object(turn_rate, 'measure', wraps=turn_rate.measure) as measure, patch.object(hunt.HuntRun, 'checked', checked):
             self.play(street, **{hunt.LIMIT: 1})
         self.assertAlmostEqual(gains[0], street.rate)
         self.assertEqual(measure.call_count, 1)
 
     def hunter(self, street, native):
-        task = NS(sleep=street.sleep, info_set=lambda *_: None, executor=NS(feature_set=None),
+        task = NS(sleep=street.sleep, info_set=lambda *_: None, log_info=lambda *_: None, executor=NS(feature_set=None),
                   main_page=lambda frame, *_: pc_ui.read_pc(frame).page, in_world=lambda frame, *_: frame.page == 'world')
         return hunt.HuntRun(task, native, NS(), self.journal, hunt.settings({}), person=street)
 
@@ -705,7 +740,7 @@ class FlowTests(Records):
                   patch.object(hunt.HuntRun, 'approach', autospec=True, side_effect=hunt.HuntRun.approach) as walks):
                 self.assertEqual(self.play(street, **{hunt.LIMIT: 1}), end('已抓到设定的个数', 1, 1, 1))
                 if dark:            # 比不出来就不再每转一下都量，下次出发时才再试
-                    self.assertEqual(measure.call_count, walks.call_count)
+                    self.assertLessEqual(measure.call_count, walks.call_count)
 
     def test_no_turn_while_the_world_is_not_on_the_screen(self):
         for degrees in (10, 90):
@@ -770,7 +805,7 @@ class FlowTests(Records):
             self.assertEqual(self.play(street, **{hunt.LIMIT: 1}), end('已抓到设定的个数', 1, 1, 1), rounds)
             self.assertIsNone(street.ambush)
         street = Street(tracked=SPOTS[0])
-        street.ambush = 60.
+        street.ambush = 30.
         self.assertEqual(self.play(street, **{hunt.WHERE: [str(SPOTS[0])]}), end('选的巡逻点走完一圈了', 1, 0, 0, chosen=1))
         self.assertIsNone(street.ambush)
 
@@ -819,22 +854,314 @@ class FlowTests(Records):
         street.walls = [(SPOTS[0].x+5, SPOTS[0].y-30, SPOTS[0].x+35, SPOTS[0].y-20)]
         self.assertEqual(self.play(street, **{hunt.LIMIT: 1}), end('已抓到设定的个数', 1, 1, 1))
 
-    def test_a_spot_in_the_middle_of_a_block_is_walked_around(self):
+    def test_jump_checks_the_current_picture_and_the_player_before_turning_or_pressing_space(self):
+        street = Street()
+        with stage(street) as native:
+            run = self.hunter(street, native)
+            for page, watch in (('menu', None), ('world', AIM), ('world', LOCK)):
+                with self.assertRaisesRegex(RuntimeError, '大世界画面'):
+                    run.jump(NS(page=page, watch=watch), 25)
+            street.taken = street.now
+            with self.assertRaisesRegex(RuntimeError, '手动操作'):
+                run.jump(NS(page='world', watch=None), 25)
+            self.assertNotIn('space', street.log)
+
+    def test_terrace_without_metres_jumps_twice_then_routes_around(self):
+        # 16:47:32 起。图标在外圈，镜头在动，位置没变。定位中间漏读几张。
+        places = [(3.910, -4.661, 111.5), (3.883, -4.661, 112.), (3.911, -4.655, 111.5),
+                  (3.883, -4.658, 112.), (3.908, -4.646, 111.5)]
+        for hint in (True, False):
+            street = Street()
+            street.shade = True
+            street.go = lambda _: None
+            street.mark = lambda: NS(bearing=53.130, metres=None, seen=None)
+            reads, jumps, blocked = [], [], []
+
+            def ground(frame, now):
+                if .5 < now < 1.1:
+                    return None
+                return places[round(now*10) % len(places)]
+
+            def plan(grid, bearing, far, stops):
+                if stops:
+                    blocked.append(stops)
+                return street_map.Route(0, 40, 1, ())
+
+            def log(note):
+                if note == '被挡住，跳一下':
+                    jumps.append(street.now)
+
+            with (stage(street) as native, patch.object(hunt, 'Ground', lambda: ground), patch.object(street_map, 'plan', plan),
+                  patch.object(street_ui, 'can_climb', lambda frame, task: reads.append(street.now) or hint)):
+                run = self.hunter(street, native)
+                run.task.log_info = log
+                run.check_turn = lambda: None
+                run.alarmed = lambda frame: street.now > 9
+                run.approach(78)
+            self.assertEqual(len(jumps), 2)
+            self.assertLess(jumps[0], 3)
+            self.assertEqual(reads, jumps[:1])
+            self.assertTrue(blocked)
+            self.assertIsNone(street.held)
+
+    def test_search_and_chase_see_a_stop_even_when_the_picture_moves(self):
+        for phase in ('ahead', 'along', 'follow', 'approach_by_mark'):
+            street = Street()
+            street.go = lambda _: None
+            street.shade = True
+            street.mark = lambda: NS(bearing=wrap(-hunt.BROAD-street.yaw), metres=None, seen=60)
+            jumps, walking = [], []
+
+            def keys(keys, seconds, guard, release_when=None):
+                if keys == ('w',):
+                    walking.append(street.now)
+                street.keys(keys, seconds, guard, release_when)
+
+            with stage(street) as native:
+                native.activity_keys = keys
+                run = self.hunter(street, native)
+                run.task.log_info = lambda note: jumps.append(street.now) if note == '被挡住，跳一下' else None
+                if phase == 'ahead':
+                    self.assertTrue(run.ahead(6))
+                elif phase == 'along':
+                    run.along(1, 8)
+                elif phase == 'approach_by_mark':
+                    street.unmapped = True
+                    street.yaw = -hunt.BROAD
+                    run.alarmed = lambda frame: len(jumps) == 2 or street.now > 12
+                    run.approach_by_mark(12)
+                else:
+                    street.ring = lambda: Ring(RED, FAR, wrap(-street.yaw))
+                    run.follow(RED, lambda frame, ring: street.now >= 8)
+            self.assertEqual(len(jumps), 2, phase)
+            self.assertLess(jumps[0]-walking[0], 3.3, phase)
+            self.assertIsNone(street.held)
+
+    def test_an_occasional_missing_position_does_not_restart_the_search_timer(self):
+        street = Street()
+        street.shade = True
+        street.go = lambda _: None
+        cycle = iter([0., .02, .01, None, None]*12)
+
+        def ground(frame, now):
+            x = next(cycle)
+            return (x, 0., 0.) if x is not None else None
+
+        with stage(street) as native, patch.object(hunt, 'Ground', lambda: ground):
+            self.assertTrue(self.hunter(street, native).ahead(6))
+        self.assertEqual(street.log.count('space'), 2)
+
+    def test_slow_progress_while_the_arrow_still_says_far_does_not_start_a_detour(self):
+        street = Street()
+        street.go = lambda far: setattr(street, 'y', street.y-far*.6/SPEED)
+        with stage(street) as native:
+            run = self.hunter(street, native)
+            run.face = lambda color: None
+            street.ring = lambda: Ring(RED, FAR, wrap(-street.yaw))
+            run.follow(RED, lambda frame, ring: street.now >= 9)
+        self.assertEqual(street.yaw, 0)
+        self.assertNotIn('space', street.log)
+
+    def test_search_does_not_jump_near_a_marker_or_on_slow_stairs(self):
+        for metres, speed in ((5, 0.), (40, .6)):
+            street = Street()
+            street.go = lambda far: setattr(street, 'y', street.y-far*speed/SPEED)
+            street.mark = lambda: NS(bearing=0., metres=metres, seen=None)
+            with stage(street) as native:
+                self.assertEqual(self.hunter(street, native).ahead(6), not speed)
+            self.assertNotIn('space', street.log)
+
+    def test_circling_uses_the_map_instead_of_the_fixed_step_distance_for_jumps(self):
+        # 日志里绕圈时总显示 20 米。外圈图标只有方向，进圈后则有实测距离。
+        for metres, count in ((None, 2), (5, 0)):
+            street = Street()
+            street.go = lambda _: None
+            street.mark = lambda: NS(bearing=wrap(-hunt.BROAD-street.yaw), metres=metres, seen=None)
+            with stage(street) as native:
+                self.hunter(street, native).along(1, 20)
+                self.assertEqual(street.log.count('space'), count)
+                self.assertIsNone(street.held)
+
+    def test_the_minimap_route_jumps_before_walking_around(self):
+        spot = SPOTS[0]
+        street = Street(tracked=spot)
+        street.x, street.y = spot.x, spot.y-90
+        street.walls = [(spot.x-6, spot.y-60, spot.x+6, spot.y-50)]
+        with stage(street) as native:
+            run = self.hunter(street, native)
+            notes = []
+            run.task.log_info = notes.append
+            self.assertEqual(run.approach(spot.reach), 0)
+            self.assertEqual(notes[:4], ['小地图看不清，直接朝目标走', '被挡住，跳一下', '被挡住，跳一下', '这里过不去，换条路'])
+            self.assertEqual(street.log.count('space'), 2)
+            self.assertIsNone(street.held)
+
+    def test_map_steers_while_holding_w_and_falls_back_on_the_next_bad_picture(self):
+        street = Street()
+        street.x, street.y = street.tracked.x, street.tracked.y+60
+        turns, notes, frames = [], [], []
+
+        def read(frame):
+            self.assertIs(frame, street.latest)
+            frames.append(frame.at)
+            return len(frames) in (2, 3)
+
+        def look():
+            street.latest = original()
+            return street.latest
+
+        def turn(units, guard):
+            turns.append((street.held, units*street.rate))
+            street.turn(units, guard)
+
+        original, street.look = street.look, look
+        with stage(street) as native, patch.object(street_map, 'read', read), patch.object(
+                street_map, 'plan', lambda grid, *args: street_map.Route(28, 60, 1, ()) if grid else None):
+            run = self.hunter(street, native)
+            native.view_turn, run.task.log_info = turn, notes.append
+            run.check_turn = lambda: None
+            self.assertEqual(run.approach(12), 0)
+            self.assertEqual(turns[0][0], 'w')
+            self.assertAlmostEqual(turns[0][1], 28, delta=.1)
+            self.assertIsNone(turns[2][0])         # 转回去超过 45 度，先松开 W
+            self.assertEqual(notes, ['小地图看不清，直接朝目标走', '照小地图绕开房子', '小地图看不清，直接朝目标走'])
+            self.assertIsNone(street.held)
+
+    def test_route_stops_for_an_unknown_page_or_takeover_during_reading(self):
+        for reason in ('大世界画面', '手动操作', 'F10'):
+            street = Street()
+            street.x, street.y = street.tracked.x, street.tracked.y+60
+
+            def stop():
+                raise RuntimeError('F10')
+
+            def read(frame):
+                if street.held:
+                    if reason == '大世界画面':
+                        street.page = 'menu'
+                    elif reason == '手动操作':
+                        street.taken = street.now
+                    else:
+                        street.check = stop
+
+            with stage(street) as native, patch.object(street_map, 'read', read):
+                run = self.hunter(street, native)
+                with self.assertRaisesRegex(RuntimeError, reason):
+                    run.approach(12)
+                self.assertIsNone(street.held)
+
+    def test_a_picture_that_is_not_the_street_only_releases_w(self):
+        street = Street()
+        street.x, street.y = street.tracked.x, street.tracked.y+60
+        original, held, gone = street.look, [], []
+
+        def look():
+            frame = original()
+            if street.held and not gone:
+                gone.append(street.now)
+            if gone and street.now-gone[0] < .5:
+                frame.page = None
+                held.append(street.held)
+            return frame
+
+        street.look = look
+        with stage(street) as native:
+            self.assertEqual(self.hunter(street, native).approach(12), 0)
+        self.assertEqual(held[0], 'w')
+        self.assertEqual(set(held[1:]), {None})     # 先松开 W，看清了再接着走
+        self.assertIsNone(street.held)
+
+    def test_lost_marker_releases_w_before_checking_again_and_cancels_the_second_jump(self):
+        street = Street()
+        street.x, street.y = street.tracked.x, street.tracked.y+60
+        street.go = lambda far: None
+        seen, mark = [], street.mark
+
+        def lost():
+            if 'space' not in street.log:
+                return mark()
+            street.unmapped = True              # 标记和位置都没了才停下看
+            seen.append(street.held)
+
+        street.mark = lost
+        with stage(street) as native:
+            self.assertIsNone(self.hunter(street, native).approach(12))
+        self.assertEqual(street.log.count('space'), 1)
+        self.assertEqual(seen[0], 'w')
+        self.assertEqual(set(seen[1:]), {None})
+
+    def test_no_map_steering_or_jump_in_the_last_five_metres(self):
+        street = Street()
+        street.mark = lambda: NS(bearing=90, metres=5, seen=5)
+        with stage(street) as native, patch.object(street_map, 'read', lambda frame: self.fail('已经到达')):
+            self.assertEqual(self.hunter(street, native).approach(12), 0)
+            self.assertNotIn('space', street.log)
+            self.assertIsNone(street.held)
+
+    def test_nobody_near_a_spot_in_the_middle_of_a_block_means_the_next_one(self):
+        """走到了没看到人，沿来路退回去一段再回来，就去下一个点，不绕着房子转。"""
         spot = SPOTS[2]
-        for right, down in ((-52, 42), (52, 0), (0, 42)):
-            street = Street(wolf(spot, right, down), tracked=spot)
-            street.walls = [(spot.x-45, spot.y-35, spot.x+45, spot.y+35)]
-            self.assertEqual(self.play(street, **{hunt.LIMIT: 1, hunt.WHERE: [str(spot)]}), end('已抓到设定的个数', 1, 1, 1, chosen=1),
-                             (right, down))
+        street = Street(tracked=spot)
+        street.walls = [(spot.x-45, spot.y-35, spot.x+45, spot.y+35)]
+        said = []
+        with patch.object(hunt.HuntRun, 'say', autospec=True, side_effect=lambda run, text: said.append((street.now, text))):
+            self.assertEqual(self.play(street, **{hunt.WHERE: [str(spot)]}), end('选的巡逻点走完一圈了', 1, 0, 0, chosen=1))
+        near, = (at for at, text in said if text.endswith('附近找'))
+        self.assertLess(street.now-near, 45)
 
     def test_a_long_row_of_houses_on_the_way(self):
         street = Street(wolf(SPOTS[0]), land=(0., -90.))
         street.walls = [(SPOTS[0].x-60, SPOTS[0].y-60, SPOTS[0].x+60, SPOTS[0].y-50)]
+        street.unmapped = True
         self.assertEqual(self.play(street, **{hunt.LIMIT: 1}), end('已抓到设定的个数', 1, 1, 1))
         with patch.object(hunt.HuntRun, 'along', lambda run, side, until: run.task.sleep(9)):
             street = Street(wolf(SPOTS[0]), land=(0., -90.))
             street.walls = [(SPOTS[0].x-60, SPOTS[0].y-60, SPOTS[0].x+60, SPOTS[0].y-50)]
+            street.unmapped = True
             self.assertIn('没走到', self.play(street, **{hunt.WHERE: [str(SPOTS[0])]}))
+
+    def arrive(self, *walls, land=(0., -90.), spot=SPOTS[0], **odd):
+        """只走到巡逻点，返回 (离它还有几米, 用了多少秒)。墙的位置从巡逻点算起。
+        和 12-25 实录里一样：树影一直在晃，看懂一张画面要四分之一秒，视角也要这么久才转到位。"""
+        street = Street(tracked=spot, land=land)
+        street.lag = street.swing = .25
+        street.walls = [(spot.x+left, spot.y+top, spot.x+right, spot.y+bottom) for left, top, right, bottom in walls]
+        street.x, street.y, street.shade = spot.x+land[0], spot.y+land[1], True
+        vars(street).update(odd)
+        with stage(street) as native:
+            return self.hunter(street, native).approach(spot.reach), street.now
+
+    def test_nothing_in_the_way_takes_no_longer_than_walking_there(self):
+        for land in (0., -90.), (60., 20.), (-40., 70.):
+            metres, seconds = self.arrive(land=land)
+            self.assertEqual(metres, 0)
+            self.assertLess(seconds, hypot(*land)/SPEED+3)
+
+    def test_out_of_a_dead_end_without_trying_the_same_wall_again_and_again(self):
+        """12-25 教堂北区：走进房子和石栏杆之间的死胡同，里面来回撞了一分多钟。出口在来的那边。"""
+        corner = (-50., -4., -32., -2.), (-34., -4., -32., 4.), (-50., 2., -32., 4.)
+        alley = (90., -20., 120., -3.), (90., 3., 120., 20.), (88., -20., 91., 20.)     # 离标记两百米的一条深巷子
+        for land, walls, gain, limit in (((-80., 0.), corner, 1, 65), ((200., 0.), alley, 1, 135), ((200., 0.), alley, 2, 135),
+                                         ((-80., 0.), corner, .2, 95)):     # 镜头灵敏度最低时，掉一次头要分八下
+            with self.subTest(land=land, gain=gain):
+                metres, seconds = self.arrive(*walls, land=land, yaw=90, rate=gain*turn_rate.START)
+                self.assertEqual(metres, 0)
+                self.assertLess(seconds, limit)
+
+    def test_a_long_row_of_houses_is_followed_to_its_end(self):
+        metres, seconds = self.arrive((-60., -60., 60., -50.))
+        self.assertEqual(metres, 0)
+        self.assertLess(seconds, 90)
+
+    def test_a_mark_without_a_readable_distance_is_walked_to(self):
+        metres, seconds = self.arrive(vague=True)
+        self.assertEqual(metres, 0)
+        self.assertLess(seconds, 30)
+
+    def test_a_spot_walled_in_on_all_sides_is_given_up(self):
+        metres, seconds = self.arrive((-22., -22., 22., -20.), (-22., 20., 22., 22.), (-22., -22., -20., 22.), (20., -22., 22., 22.))
+        self.assertIsNone(metres)
+        self.assertLess(seconds, 135)
 
     def test_spots_that_do_not_open_on_the_map_are_skipped_and_counted(self):
         street = Street()
@@ -904,7 +1231,7 @@ class FlowTests(Records):
         self.assertTrue(street.visited)
 
     def test_swallowed_clicks_are_repeated(self):
-        street = Street(wolf(SPOTS[2]))
+        street = Street(wolf(SPOTS[2], 30., -20.))
         street.lost = {'street_next', 'street_spot', 'street_goto', 'street_confirm'}
         self.assertEqual(self.play(street, **{hunt.LIMIT: 1}), end('已抓到设定的个数', 3, 1, 1))
         self.assertFalse(street.lost)

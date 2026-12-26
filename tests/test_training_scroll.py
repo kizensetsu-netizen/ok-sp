@@ -258,6 +258,36 @@ class TrainingScrollTests(unittest.TestCase):
                 down.remove(other)
             self.assertEqual(send.call_count, 1)
 
+    def test_only_our_own_w_allows_a_short_space(self):
+        held, events = set(), []
+        def press(key):
+            events.append('+'+key)
+            held.add({'w': 87, 'space': 32}[key])
+
+        def release(key):
+            events.append('-'+key)
+            held.remove({'w': 87, 'space': 32}[key])
+
+        keyboard = SimpleNamespace(press=press, release=release)
+        self.native._key_controller = lambda key: (keyboard, key)
+        def jump():
+            self.native.activity_keys(('space',), .07, self.guard)
+            return True
+        with patch.object(live.win32api, 'GetAsyncKeyState', side_effect=lambda k: 0x8000 if k in held else 0):
+            self.native.activity_keys(('w',), 1., self.guard, release_when=jump)
+            self.assertEqual(events, ['+w', '+space', '-space', '-w'])
+            def manual():
+                held.add(65)
+                return jump()
+            with self.assertRaisesRegex(RuntimeError, '手动按键'):
+                self.native.activity_keys(('w',), 1., self.guard, release_when=manual)
+            self.assertEqual(held, {65})
+            held.clear()
+            held.add(87)
+            with self.assertRaisesRegex(RuntimeError, '手动按键'):
+                jump()
+            self.assertEqual(events[4:], ['+w', '-w'])
+
     def test_run_holds_both_keys_until_told_to_release(self):
         controller = Mock()
         self.native._key_controller = lambda key: (controller, key)

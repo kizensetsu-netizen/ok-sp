@@ -219,6 +219,7 @@ def window_ready():
 class LiveInput(PynputInteraction):
     acting = False      # 正在做一次输入，由 one_action 记
     is_background = False
+    _walking = False
     _no_steal_focus = False
     _post = None
     _post_lock = None
@@ -805,8 +806,12 @@ class LiveInput(PynputInteraction):
     def _guarded_activity_keys(self, keys, seconds, guard, release_when):
         self.point = None
         guard()
-        self._wait_keys_clear(guard)
-        manual = (32, 65, 68, 70, 87, 83) if keys == ('s',) else (32, 65, 68, 70, 87)
+        if keys == ('space',) and seconds == .07 and self._walking:
+            # 只在自己按着 W 的回调里跳。玩家有操作就停，不等松键后再跳。
+            manual = MANUAL_KEYS + (16, 32, 65, 68, 70, 83, 0x79)
+        else:
+            self._wait_keys_clear(guard)
+            manual = (32, 65, 68, 70, 87, 83) if keys == ('s',) else (32, 65, 68, 70, 87)
         if keys in (('1',), ('2',), ('3',), ('f',)):
             manual += (49, 50, 51, 16, 17, 18)
         if any(win32api.GetAsyncKeyState(k) & 0x8000 for k in manual):
@@ -835,4 +840,13 @@ class LiveInput(PynputInteraction):
                         break
                     time.sleep(.005)
             return
-        hold_keys(self._key_controller, keys, seconds, guard, release_when)
+        if keys == ('w',) and release_when is not None:
+            def look():
+                self._walking = True
+                try:
+                    return release_when()
+                finally:
+                    self._walking = False
+            hold_keys(self._key_controller, keys, seconds, guard, look)
+        else:
+            hold_keys(self._key_controller, keys, seconds, guard, release_when)

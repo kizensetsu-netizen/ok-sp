@@ -11,6 +11,8 @@ from src.daily_flow.key_runtime import check_key_runtime
 from src.daily_flow.contracts import ActionPlan
 from src.daily_flow.frame_gate import FrameGate
 from src.daily_flow.modules import combat, energy_refill, training_combat_nav, training_targets, training_options
+from src.daily_flow.modules.marker_walk import LAND, SLANT, SPEED, jump_forward
+from src.daily_flow.modules.street_vision import watching
 from src.daily_flow.modules.training_reward_walk import walk_reward
 from src.daily_flow.modules.training_targets import EXERCISE, OFF, TARGET, TARGETS
 from src.daily_flow.modules.training_vision import Scene, _balance, _read
@@ -66,6 +68,8 @@ class NearBudget:
     stage: str = '开始对齐'
     steps: dict = field(default_factory=lambda: {'a': 0, 'd': 0})
     advances: int = 0
+    jumps: int = 0
+    jump_at: int | None = None
     spent: float = 0.
     crossings: int = 0
     aims: int = 0
@@ -533,6 +537,8 @@ def recognize(frame, task, hit, in_run=False, target=EXERCISE, *, edge_hit=None,
                     view = replace(view, reward_distance=int(distance[1]))
             except (RuntimeError, AttributeError):
                 pass  # 无距离读数时仍复核标记，不将未知判定为近点。
+        if view.reward_distance is not None and view.reward_distance > 5 and watching(frame):
+            return unknown
         return view
     if key and mark('start', 1021,505,1223,630,.86):
         return Scene('open_prompt')
@@ -816,6 +822,24 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
         def same_target(v):
             return movement(v) if continuous(v) else None
 
+        def jump():
+            """按住 W 跳，途中丢标、偏离或靠近就松键。交互仍由外层重新确认。"""
+            first = True
+
+            def release():
+                nonlocal first
+                journal.assert_clear()
+                if first:
+                    first = False
+                    jump_forward(native, check_budget, task.log_info, SLANT if near.jumps else 0)
+                    near.jump_at = distance
+                    near.jumps += 1
+                    return False
+                seen = sample(True)
+                return (same_target(seen) != 'w' or seen.reward_recovered or seen.reward_distance is None
+                        or not 5 < seen.reward_distance <= distance)
+            native.activity_keys(('w',), min(LAND, (distance-3)/SPEED), check_budget, release_when=release)
+
         active_pages = {'reward_walk','reward_adjacent','reward_prompt','reward_world',
                         'reward_search_world','unknown',*TURNS}
         start = monotonic()
@@ -915,6 +939,8 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
                         stalls[key] = 0
                 if distance is not None:
                     nearest = distance if nearest is None else min(nearest, distance)
+                    if near.jump_at is not None and distance == previous.reward_distance and distance <= near.jump_at-5:
+                        near.jumps, near.jump_at = 0, None
                 anchor, anchor_distance = marker, distance
                 lateral_shift = False
                 if (near.stage == '开始对齐' and distance is not None
@@ -928,7 +954,10 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
                     direction = movement(fresh)
                 # 跨过目标后不再同幅度来回横移，改用已有的小幅视角转向把标记拉回正前方。
                 action = 'turn' if direction in ('a','d') and near.crossings else direction
-                if action in blocked:
+                jumping = (action == 'w' and action in blocked and stalls['w'] >= NEAR_STALL_CAP and near.jumps < 2
+                           and near.stage == '开始对齐' and not fresh.reward_recovered and not previous.reward_recovered
+                           and distance is not None and distance == previous.reward_distance == nearest and distance > 5)
+                if action in blocked and not jumping:
                     exit_reason = f'{blocked[action]}，停止重复原方向'
                     break
                 if (action == 'w' and near.advances >= 36 or action in near.steps and near.steps[action] >= 5
@@ -959,7 +988,11 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
                             break
                         next_step = monotonic()+.24
                     elif action == 'w':
-                        native.activity_keys(('w',), .12, check_budget)
+                        if jumping:
+                            jump()
+                            del blocked['w']
+                        else:
+                            native.activity_keys(('w',), .12, check_budget)
                         near.advances += 1
                         near.aim_walks += 1
                         if near.aim_walks >= NEAR_AIM_RENEW:

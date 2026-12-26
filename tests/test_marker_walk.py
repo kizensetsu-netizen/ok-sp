@@ -8,7 +8,7 @@ from unittest.mock import patch
 from src.daily_flow.key_runtime import hold_keys
 from src.daily_flow.modules import marker_walk as mw
 from src.daily_flow.modules.marker_walk import ARRIVED, LOOK, SIDE, STEP, STOP, TURN, WALK, Sight, Walker, walk_to
-from tests.marker_walk_sim import TURNED, Case, cases, mirror, rate_cases, run
+from tests.marker_walk_sim import TURNED, Case, cases, mirror, rate_cases, run, wall
 
 
 def sight(n, bearing=0., metres=60, every=.3, **more):
@@ -29,6 +29,22 @@ class Recorder(Walker):
 
 
 class SimulatedWalkTest(unittest.TestCase):
+    def test_jump_before_detour_and_stop_after_two_tries(self):
+        # 同一面墙，3e35ddc 直接绕行到目标用时 16.6 秒。
+        for name, count in (('矮墙挡路', 1), ('第一跳没跳过', 2), ('短墙挡路', 2), ('正前方直行', 0)):
+            walker = Recorder()
+            result = run(next(c for c in cases() if c.name == name), walker)
+            leaps = result['leaps']
+            with self.subTest(name=name):
+                self.assertEqual(len(leaps), count)
+                self.assertTrue(result['arrived'])
+                self.assertEqual(any('绕行' in i.reason for i in walker.said), name == '短墙挡路')
+                if name in ('矮墙挡路', '第一跳没跳过'):
+                    self.assertLess(result['seconds'], 16.6)
+                if count == 2:
+                    self.assertAlmostEqual(leaps[1][0]-leaps[0][0], 1., delta=.35)
+                    self.assertAlmostEqual(abs(leaps[1][1]-leaps[0][1]), 25., delta=1)
+
     def test_first_overshoot_teaches_the_actual_step_even_across_north(self):
         for gain in (4.2, 8.4, 9):
             with self.subTest(gain=gain):
@@ -59,6 +75,8 @@ class SimulatedWalkTest(unittest.TestCase):
                 with self.subTest(case.name):
                     result = run(case)
                     self.assertEqual((result['violations'], result['blind_walk']), (0, 0))
+                    if not case.walls and not case.low:
+                        self.assertEqual(result['leaps'], [])
                     self.assertEqual(result['arrived'], not case.expect, result['reason'])
                     if case.expect:
                         self.assertTrue(any(word in result['reason'] for word in case.expect.split('|')), result['reason'])
@@ -72,7 +90,7 @@ class SimulatedWalkTest(unittest.TestCase):
             if case.cover is not None:       # 还没看到过标记，不知道在哪一侧，固定先往右挪
                 continue
             with self.subTest(case.name):
-                flipped = [(key, value if key == 'w' else -value) for key, value in run(mirror(case))['calls']]
+                flipped = [(key, value if key in ('w', 'space') else -value) for key, value in run(mirror(case))['calls']]
                 self.assertEqual(run(case)['calls'], flipped)
 
     def test_short_walk_after_fast_travel_never_overruns(self):
@@ -84,6 +102,14 @@ class SimulatedWalkTest(unittest.TestCase):
                 self.assertTrue(result['arrived'], result['reason'])
                 self.assertLess(result['left'], 3.6)
                 self.assertGreater(result['nearest'], .8 if tip == 2.4 else 1.6)
+
+    def test_short_jump_with_slow_capture_does_not_run_past_the_star(self):
+        for lag, distance in product((.1, .3, .7, 1.2), range(12, 21)):
+            with self.subTest(lag=lag, distance=distance):
+                result = run(Case('悬赏', (0, distance), low=(wall(-4, 6, 4, 6),), lag=lag, speed=6.9, star=True, tip=3.4))
+                self.assertTrue(result['arrived'])
+                self.assertEqual(len(result['leaps']), 1)
+                self.assertGreaterEqual(result['nearest'], 1.)
 
     def test_strolling_target_is_caught_at_normal_capture_speed(self):
         for stroll, distance, lag in product(((.8, .6), (0, 1.4), (-1.2, 0)), (6, 9, 12), (.2, .4)):
@@ -115,11 +141,15 @@ class SimulatedWalkTest(unittest.TestCase):
         driver = NS(size=(3840, 2160))
         driver.hotel_turn_step = lambda step, check: LiveInput.hotel_turn_step(driver, step, check)
         calls = {call for case in cases() for call in run(case)['calls']}
-        self.assertEqual({key for key, _ in calls}, {'turn', 'steer', 'w', 'side'})
+        self.assertEqual({key for key, _ in calls}, {'turn', 'steer', 'w', 'side', 'space', 'turning'})
         for key, value in calls:
             with self.subTest(key=key, value=value), self.assertRaises(Accepted):
                 if key == 'w':
                     LiveInput.activity_keys(driver, ('w',), value, guard, release_when=lambda: False)
+                elif key == 'space':
+                    LiveInput.activity_keys(driver, ('space',), value, guard)
+                elif key == 'turning':
+                    LiveInput.view_turn(driver, value, guard)
                 elif key == 'side':
                     LiveInput.activity_keys(driver, ('d' if value > 0 else 'a',), .12, guard)
                 else:
@@ -127,6 +157,42 @@ class SimulatedWalkTest(unittest.TestCase):
 
 
 class WalkerTest(unittest.TestCase):
+    def test_jump_again_only_at_a_new_obstacle(self):
+        walker = Walker()
+        said = [walker.decide(sight(n, metres=60 if n < 8 else 54, every=.5, still=n != 8), walking=n > 0)
+                for n in range(13)]
+        self.assertEqual([i.step for i in said if i.action == mw.JUMP], [0, 25, 0])
+
+    def test_no_jump_within_five_metres_or_without_a_clear_direction(self):
+        for metres, rough in ((5, False), (4, False), (60, True)):
+            walker = Walker()
+            said = [walker.decide(sight(n, metres=metres, rough=rough, still=True), walking=n > 0) for n in range(20)]
+            self.assertNotIn(mw.JUMP, [i.action for i in said])
+
+    def test_lost_or_stale_picture_cancels_the_second_jump(self):
+        for lost in (sight(4, every=.5), sight(5, None, None, every=.5), sight(5, metres=None, every=.5)):
+            walker = Walker()
+            for n in range(5):
+                walker.decide(sight(n, every=.5, still=True), walking=n > 0)
+            self.assertEqual(walker.sent.action, mw.JUMP)
+            self.assertTrue(walker.decide(lost, walking=True).release)
+            self.assertEqual(walker.decide(sight(7, every=.5)).action, WALK)
+
+    def test_detour_can_jump_once_at_a_second_wall(self):
+        walker = Walker()
+        walker.decide(sight(0))
+        walker.detour = [1, 90, 7., True]
+        walker.jumps = 2
+        said = [walker.decide(sight(n, -90, every=.5, still=n >= 5), walking=True) for n in range(1, 11)]
+        self.assertEqual([i.step for i in said if i.action == mw.JUMP], [0])
+        self.assertIsNone(walker.detour)
+        self.assertEqual(walker.jumps, 2)
+
+    def test_steady_progress_with_only_a_far_arrow_is_not_a_wall(self):
+        walker = Walker()
+        said = [walker.decide(sight(n, metres=14, by_motion=True), walking=True) for n in range(24)]
+        self.assertNotIn(mw.JUMP, [i.action for i in said])
+
     def test_lost_marker_releases_at_once_and_stops_after_a_while(self):
         walker = Walker()
         self.assertEqual(walker.decide(sight(1)).action, WALK)
@@ -194,14 +260,15 @@ class WalkerTest(unittest.TestCase):
         walker = Walker()
         walker.decide(sight(0))
         said = [walker.decide(sight(n, still=True), walking=True) for n in range(1, 7)]
-        self.assertEqual([i.action for i in said], [WALK]*4+[TURN]*2)
-        self.assertIn('绕行', said[4].reason)
+        self.assertEqual([i.action for i in said], [WALK]*4+[mw.JUMP, WALK])
+        self.assertEqual(said[4].reason, '被挡住，跳一下')
+        self.assertFalse(said[4].release)
 
     def test_busy_picture_still_counts_as_blocked_when_distance_stays(self):
         walker = Walker()
         walker.decide(sight(0))
         said = [walker.decide(sight(n), walking=True) for n in range(1, 24)]
-        first = next(n for n, intent in enumerate(said, 1) if '绕行' in intent.reason)
+        first = next(n for n, intent in enumerate(said, 1) if intent.action == mw.JUMP)
         self.assertAlmostEqual(first*.3, mw.Limits().idle, delta=.7)
 
     def test_contradicting_distance_releases_and_needs_three_readings(self):
@@ -305,16 +372,36 @@ class WalkToTest(unittest.TestCase):
             return item
         return see
 
+    def test_f10_takeover_and_capture_error_around_a_jump_release_both_keys(self):
+        for cause in ('接管', 'F10', '取帧失败'):
+            keyboard, notes = Keyboard(), []
+            self.keyboard = keyboard
+            def guard():
+                if cause == 'F10' and 'space' in keyboard.down:
+                    raise RuntimeError(cause)
+
+            def jump(frame, angle):
+                self.assertEqual(keyboard.down, {'w'})
+                if cause == '接管':
+                    raise RuntimeError(cause)
+                mw.jump_forward(self.native, guard, notes.append, angle)
+            see = self.feed(*(sight(n, still=True) for n in range(6)), RuntimeError('取帧失败'))
+            with self.subTest(cause=cause), self.assertRaisesRegex(RuntimeError, cause):
+                walk_to(self.native, see, guard, jump=jump)
+            self.assertEqual(keyboard.down, set())
+            self.assertEqual(keyboard.presses, 1 if cause == '接管' else 2)
+            self.assertEqual(notes, [] if cause == '接管' else ['被挡住，跳一下'])
+
     def test_w_is_released_when_the_picture_or_the_guard_fails(self):
         with self.assertRaisesRegex(RuntimeError, '未取得画面'):
-            walk_to(self.native, self.feed(sight(1), sight(2), RuntimeError('未取得画面')), lambda: None)
+            walk_to(self.native, self.feed(sight(1), sight(2), RuntimeError('未取得画面')), lambda: None, jump=self.fail)
         self.assertEqual((self.keyboard.presses, self.keyboard.down), (1, set()))
 
         def guard():
             if self.keyboard.down:
                 raise RuntimeError('按下 F10')
         with self.assertRaisesRegex(RuntimeError, 'F10'):
-            walk_to(self.native, self.feed(*(sight(n) for n in range(1, 9))), guard)
+            walk_to(self.native, self.feed(*(sight(n) for n in range(1, 9))), guard, jump=self.fail)
         self.assertEqual((self.keyboard.presses, self.keyboard.down), (2, set()))
 
     def test_w_is_released_as_soon_as_the_marker_is_gone(self):
@@ -323,7 +410,7 @@ class WalkToTest(unittest.TestCase):
             see.held.append(bool(self.keyboard.down))
             return sight(see.n) if see.n < 3 else sight(see.n, None, None, every=2.)
         see.n, see.held = 0, []
-        end = walk_to(self.native, see, lambda: None)
+        end = walk_to(self.native, see, lambda: None, jump=self.fail)
         self.assertEqual(end.action, STOP)
         self.assertEqual(see.held, [False, True, True]+[False]*(see.n-3))
         self.assertEqual((self.keyboard.presses, self.keyboard.down), (1+1+2+6, set()))   # W 一次，其余是往旁边挪
@@ -335,13 +422,13 @@ class WalkToTest(unittest.TestCase):
             asked.append((seen.picture, bool(self.keyboard.down)))
             return seen.picture == '宣战'
         end = walk_to(self.native, self.feed(*(sight(n, picture=text) for n, text in
-                                               enumerate(('抓取', '抓取', '抓取', '宣战'), 1))), lambda: None, None, arrived)
+                                               enumerate(('抓取', '抓取', '抓取', '宣战'), 1))), lambda: None, arrived=arrived, jump=self.fail)
         self.assertEqual(end.action, ARRIVED)
         self.assertEqual(asked, [('抓取', False), ('抓取', True), ('抓取', True), ('宣战', True)])
         self.assertEqual((self.keyboard.presses, self.keyboard.down, self.turned), (1, set(), []))
 
     def test_no_input_when_already_there(self):
-        self.assertEqual(walk_to(self.native, self.feed(sight(1, 40., 3)), lambda: None, None, lambda seen: True).action,
+        self.assertEqual(walk_to(self.native, self.feed(sight(1, 40., 3)), lambda: None, arrived=lambda seen: True, jump=self.fail).action,
                          ARRIVED)
         self.assertEqual((self.keyboard.presses, self.turned), (0, []))
 
