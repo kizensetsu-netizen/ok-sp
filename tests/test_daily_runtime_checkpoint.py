@@ -535,6 +535,187 @@ class DailyRuntimeEndToEndPreviewTests(unittest.TestCase):
     def _journal(self):
         return ActionJournal(self.tmp / 'daily-pending.json', self.tmp / 'estate-pending.txt')
 
+    def test_daily_gifts_use_only_their_own_purchase_limit_and_reserve(self):
+        from src.daily_flow.modules import gift, gift_plan as rules, gift_ui as ui
+
+        task = self._checkpoint_task()
+        task.config.update({'城市地产': False, rules.ENABLED: True, '共享精力上限': 0, '共享空闲行程上限': 0})
+        good = rules.Good('永生花束', 10000)
+        point = (3, 4)
+        self.enterContext(patch.object(ui, 'find', return_value=point))
+        self.enterContext(patch.object(ui, 'goods', return_value=((good, point),)))
+        self.enterContext(patch.object(ui, 'order', return_value=ui.Order(good.name, 1, good.price, point)))
+        self.enterContext(patch.object(ui, 'received', return_value=True))
+        self.enterContext(patch.object(ui, 'companion', return_value='甲'))
+
+        def serve(run):
+            run.frame, run.back = lambda: None, lambda: None
+            run.click = lambda name, point: clicks.append(name)
+
+            def refill(name, need, notes):
+                run.restock([good.name], need)
+
+            def give(name, page, cards, want):
+                run.given[name] = len(cards)
+                return page
+
+            run.give, run.refill = give, refill
+            run.serve('甲', ui.GiftPage(3, 12, cards), 3, [])
+            spent.append(run.spent)
+            return run.summary()
+
+        task.sleep = MagicMock()
+        self.enterContext(patch.object(gift.GiftRun, 'run', serve))
+        self.enterContext(patch.object(gift, 'monotonic', side_effect=iter(range(10000))))
+        self.enterContext(patch.object(ui, 'coins', lambda *_: 30000 - clicks.count('buy') * good.price))
+        for buy, stock, limit, reserve, purchases in (
+                (False, 0, 30000, 0, 0), (True, 3, 30000, 0, 0),
+                (True, 0, 10000, 0, 1), (True, 0, 30000, 20000, 1), (True, 0, 9999, 0, 0)):
+            with self.subTest(buy=buy, stock=stock, limit=limit, reserve=reserve):
+                clicks, spent = [], []
+                cards = (ui.Card(point, True, True),) * stock
+                task.config.update({rules.BUY: buy, rules.LIMIT: limit, rules.RESERVE: reserve})
+                task.run()
+                self.assertEqual('trade' in clicks, buy and not stock)
+                self.assertEqual(clicks.count('buy'), purchases)
+                self.assertEqual(spent, [purchases * good.price])
+                self.assertFalse(self._journal().for_module('gift').has_pending())
+                saved = CheckpointStore(self.tmp / 'daily-resume.json').load()
+                self.assertEqual((saved.budget.energy_used, saved.budget.idle_trip_used), (0, 0))
+
+    def test_hotel_chests_after_invalid_and_legacy_daily_settings(self):
+        from src.daily_flow.modules import hotel_reward as reward
+        from src.tasks import CombatTask, HotelTask
+        from tests.test_hotel_reward import SINGLE, DOUBLE, offer, GOT
+
+        task = self._checkpoint_task()
+        task.config.update({'城市地产': False, '希尔伯特旅馆': True, '共享精力上限': -1})
+        hotel = HotelTask.HotelTask(executor=task.executor, app=None)
+        hotel.load_config()
+        hotel.config['自动领取宝箱奖励'] = True
+        task.executor.onetime_tasks = [hotel]
+        self.enterContext(patch.object(CombatTask, 'ActionJournal', self._journal))
+        self.enterContext(patch.object(reward, 'popup', lambda frame, task: 'energy' in frame))
+        self.enterContext(patch.object(reward, '_text', lambda frame, task, box: frame.get(box, '')))
+        self.enterContext(patch.object(reward, 'energy', lambda frame, task: 180 if 'energy' in frame else None))
+        hotel.sleep = MagicMock()
+        clicks, costs = [], []
+
+        def click(label, point, guard):
+            guard()
+            clicks.append(label)
+
+        def chest(native, lease, journal):
+            pages = iter([page]*3 + [GOT, GOT])
+            cost, note = reward.claim_once(hotel, SimpleNamespace(click_client=click), journal,
+                                           lambda: next(pages, {}), lease.assert_valid)
+            costs.append(cost)
+            return note or '已点击退房结算页退出，住宿激励已领取 1 次，未重新挑战。'
+
+        self.enterContext(patch.object(hotel, 'run_flow', chest))
+        with self.assertRaises(ValueError):
+            task.run()
+        self.assertFalse(costs)
+        self.assertFalse((self.tmp / 'daily-resume.json').exists())
+        for limit, multiple, page, expected in (
+                (120, SINGLE, offer(180, price=''), 0), (60, DOUBLE, offer(180), None),
+                (60, SINGLE, offer(180), 60), (120, DOUBLE, offer(180), 120),
+                (0, SINGLE, offer(180), None), (None, SINGLE, offer(180), 60)):
+            with self.subTest(limit=limit, multiple=multiple, expected=expected):
+                if limit is None:
+                    task.config.pop('跨任务共享预算')
+                else:
+                    task.config['共享精力上限'] = limit
+                hotel.config['领奖倍率'] = multiple
+                clicks.clear()
+                costs.clear()
+                task.run()
+                self.assertEqual(costs, [expected])
+                self.assertEqual(clicks, ['hotel_' + multiple] if expected else [])
+                self.assertIsNone(hotel.within)
+                saved = CheckpointStore(self.tmp / 'daily-resume.json').load()
+                if limit is None:
+                    self.assertIsNone(task.shared_budget)
+                    self.assertFalse(saved.budget.confirmed)
+                    self.assertIsNone(saved.budget.energy_remaining)
+                else:
+                    self.assertEqual(saved.budget.energy_used, expected or 0)
+                    self.assertEqual(saved.budget.energy_remaining, limit - (expected or 0))
+
+    def test_coffee_interrupt_then_resume_vine_with_only_ten_trips(self):
+        from ok.task.exceptions import FinishedException
+        from src.daily_flow.daily_resume import decide_resume
+        from src.daily_flow.modules import coffee_reward as coffee, vine_reward as vine
+        from src.daily_flow.reward_budget import SharedBudget, ResourceBudget
+        from tests.test_daily_extras import Extra, ending, COFFEE, VINE
+        from tests.test_shared_activity import preview
+
+        task = self._checkpoint_task()
+        task.config.update({'城市地产': False, COFFEE: True, VINE: True, '共享空闲行程预留': 70})
+        clicks, ran = [], []
+
+        def click(name, point, guard):
+            guard()
+            clicks.append(name)
+
+        native = SimpleNamespace(click_client=click)
+        lease = MagicMock(spec=['assert_valid'])
+
+        def first(extra):
+            extras.notify_started(extra)
+            ready = coffee.Reward('ready', 100, 20, (1298, 990), 0)
+            paid = coffee.Reward('paid', 80, 0, None, 20000)
+            read = MagicMock(side_effect=[ready]*3 + [paid]*2)
+            coffee.claim_once(extra, native, lease, self._journal(), read, task.check_runtime, 20)
+            extra.outcome = ending(Kind.FINISHED)
+
+        def interrupt(extra):
+            raise FinishedException()
+
+        def second(extra):
+            paid = vine.Reward('paid', '竞秘胜利', 70, shares=2)
+            read = MagicMock(side_effect=[preview(3)]*3 + [preview(2)]*2 + [paid]*2)
+            vine.claim_once(extra, native, lease, self._journal().for_module('vine'),
+                            read, task.check_runtime, 15)
+            extra.outcome = ending(Kind.FINISHED)
+
+        cafe, game = Extra(COFFEE, ran, first), Extra(VINE, ran, interrupt)
+        for extra in (cafe, game):
+            extra.config = {'领取次数': 3}
+            extra.sleep, extra.info_set = MagicMock(), MagicMock()
+        task.executor.onetime_tasks = [cafe, game]
+        identity = SimpleNamespace(account_digest='account_hash', cycle_key='day')
+        with patch('src.daily_checkpoint_context.read_bound_identity', return_value=identity), \
+                self.assertRaises(FinishedException):
+            task.run()
+        saved = CheckpointStore(self.tmp / 'daily-resume.json').load()
+        self.assertEqual([i.state for i in saved.items], ['done', 'not_started'])
+        self.assertEqual((saved.budget.idle_trip_used, saved.budget.idle_trip_remaining), (20, 10))
+        self.assertIsNone(game.within)
+
+        # 断点只存汇总。另给已核对的逐笔记录，按续跑计划手动交给追加入口。
+        records = task.shared_budget.idle_trip.snapshot()
+        task.shared_budget = SharedBudget.start(task.config)
+        trips = task.shared_budget.idle_trip = ResourceBudget.resume(records)
+        token = records['entries'][0][0]
+        self.assertFalse(trips.confirm(token, balance=80, verified=True))
+        self.assertFalse(trips.begin(token, 5, balance=80, authorized=15))
+        order, digest = plan_order_and_digest(task.config, daily=task)
+        plan = decide_resume(saved, mode='resume', current_order=order, current_config_digest=digest,
+                             current_cycle_key='day', current_account_digest='account_hash', journal=self._journal(),
+                             current_budget=task.shared_budget, current_config=task.config)
+        self.assertEqual(plan.runnable_module_ids, ('extra_vine',))
+        self.assertEqual((plan.budget.idle_trip_used, plan.steps[-1].budget_remaining), (20, 10))
+        game.end = second
+        keys = [daily_order.KEYS[key] for key in plan.runnable_module_ids]
+        self.assertTrue(extras.run(task, DailyReport.create().finish('completed'), keys))
+        self.assertEqual(ran, [COFFEE, VINE, VINE])
+        self.assertEqual(clicks, ['coffee_claim', 'vine_minus', 'vine_claim'])
+        self.assertEqual((trips.spent, trips.remaining, trips.balance), (30, 10, 70))
+        self.assertEqual(trips.available(balance=70, authorized=15), 0)
+        self.assertFalse(task.shared_budget.locked)
+        self.assertIsNone(game.within)
+
     def test_reentry_before_first_save_cannot_reset_the_active_budget(self):
         task = self._checkpoint_task()
         budgets = []

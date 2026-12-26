@@ -1,6 +1,6 @@
 """保存进度、预览和安排剩余任务共用的只读预算核对。"""
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from src.daily_flow.checkpoint_fields import (
     CheckpointError, check_forbidden, clean_text, non_neg_int, optional_non_neg_int,
@@ -312,6 +312,10 @@ def snapshot_shared_budget(
 
     if cfg_flag is False:
         return _preserve_checkpoint_usage(checkpoint_budget, snap, locked=True, source='budget_config_mismatch')
+
+    # 旧快照可能只有确认标记。两项额度都没核实时，不能据此放行其他消费。
+    if snap.confirmed and snap.energy_remaining is None and snap.idle_trip_remaining is None:
+        snap = replace(snap, confirmed=False)
 
     if journal is not None or live_pending_records is not None:
         e_j_locked, t_j_locked = _journal_resource_locks(journal, live_pending_records)
