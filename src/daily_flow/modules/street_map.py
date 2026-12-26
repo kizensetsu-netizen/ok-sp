@@ -7,6 +7,7 @@ import cv2
 import numpy as np
 
 from src.daily_flow.modules.marker_vision import MAP_METRES as CELL
+from src.daily_flow.modules.street_ground import quest_area
 
 FREE, UNKNOWN, BLOCKED = 0, 1, 2
 RADIUS = 68                     # 再往外有方位字母
@@ -85,15 +86,31 @@ def read(frame):
 
     # 白边、蓝底和箭头的光晕都不参加判色。
     icon = ((b > 160) & (g > 168) & (r > 165)) | ((warm < -28) & (b > 100))
+    depth = quest_area(area)
+    if depth is not None:
+        # 任务白边往里渐淡。最亮的一带和图标一样，沿两头看得清的路补齐。
+        icon |= (depth >= -1) & (depth <= 6)
     icon = cv2.dilate(icon.astype(np.uint8), np.ones((7, 7), np.uint8)) > 0
     visible = (RADII <= RADIUS) & (RADII > 14) & ~icon
     street = visible & (((r < 85) & (warm < 16)) | ((r >= 105) & (warm < 30) & (warm >= 0)))
     # 屋顶多是棕色或橄榄色的连片色块。零碎树影、浅色铺地、台阶留作未知。
     roof = visible & (r >= 78) & (warm >= 27) & (warm*4 >= r) & (r-g >= -3) & (r-g < 46)
     roof &= (g >= 60) | (r-g < 20)
+    if depth is not None:
+        # 叠白光后，红蓝色差和蓝色到白色的差等比缩小。灰路仍是灰路，棕屋顶也不能当路。
+        inside = visible & (depth > 6)
+        brown = inside & (warm >= 20) & (warm >= .22*(255-b)) & (r-g >= .25*warm) & (r-g < 46)
+        roof |= brown
+        street |= inside & (abs(warm) < 16) & (abs(r-g) < 16)
+        street &= ~brown
     wall = cv2.blur(roof.astype(np.float32), (7, 7)) > .46
     wall = cv2.morphologyEx(wall.astype(np.uint8), cv2.MORPH_CLOSE, np.ones((5, 5), np.uint8)) > 0
-    road = cv2.blur(street.astype(np.float32), (5, 5)) > .55
+    share = cv2.blur(street.astype(np.float32), (5, 5))
+    road = share > .55
+    if depth is not None:
+        # 白边旁边只在看得清的格子里数路，避免在路上留下一圈缺口。
+        visible_part = cv2.blur(visible.astype(np.float32), (5, 5))
+        road |= street & (abs(depth) < 14) & (share > .55*visible_part)
     if road.sum() < 350:
         return None
     nearby = cv2.boxFilter(road.astype(np.int16)-wall, -1, (33, 33), normalize=False)

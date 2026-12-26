@@ -30,7 +30,15 @@ def town():
     return image
 
 
-def screen(x, y, yaw, size=(3840, 2160), icons=((40, -30), (-20, 45))):
+def pulse(image, center, radius, light, scale):
+    """任务范围：外沿最亮，往里渐淡。"""
+    y, x = np.ogrid[:len(image), :image.shape[1]]
+    depth = radius-np.hypot(x-center[0], y-center[1])/scale
+    alpha = light*(depth >= 0)*(.18+.82*np.clip(1-depth/14, 0, 1)**2)
+    image[:] = image+(np.array([227, 250, 254])-image)*alpha[..., None]
+
+
+def screen(x, y, yaw, size=(3840, 2160), icons=((40, -30), (-20, 45)), circle=None):
     """站在往东 x、往北 y 米处，镜头朝着北偏东 yaw 度时的画面：除了小地图都是灰的。图标不随镜头转。"""
     scale, turn = size[0]/1920, radians(yaw)
     frame = np.full((size[1], size[0], 3), 90, np.uint8)
@@ -39,6 +47,10 @@ def screen(x, y, yaw, size=(3840, 2160), icons=((40, -30), (-20, 45))):
     at = np.float32([[k*cos(turn), -k*sin(turn), 0], [k*sin(turn), k*cos(turn), 0]])
     at[:, 2] = (SIDE/2+x)*FINE-at[0, :2].sum()*half, (SIDE/2-y)*FINE-at[1, :2].sum()*half
     disc = cv2.warpAffine(town(), at, (2*half+1, 2*half+1), flags=cv2.INTER_AREA | cv2.WARP_INVERSE_MAP)
+    if circle:
+        disc = cv2.convertScaleAbs(disc, alpha=.55, beta=38)
+        dx, dy, radius, light = circle
+        pulse(disc, (half+dx*scale, half+dy*scale), radius, light, scale)
     cv2.fillPoly(disc, [np.int32([(half+a*scale, half+b*scale) for a, b in ((0, -11), (8, 9), (0, 4), (-8, 9))])], (190, 230, 245))
     for a, b in icons:
         cv2.circle(disc, (round(half+a*scale), round(half+b*scale)), round(9*scale), (250, 250, 250), -1)
@@ -49,6 +61,19 @@ def screen(x, y, yaw, size=(3840, 2160), icons=((40, -30), (-20, 45))):
 
 
 class GroundTest(unittest.TestCase):
+    def test_quest_circle_while_walking_and_standing(self):
+        for size in SIZES[:3]:
+            for circle in ((50, -52, 78), (-35, 22, 43), (22, 23, 32)):
+                with self.subTest(size=size, circle=circle):
+                    ground = Ground()
+                    ground(screen(0, 0, 0, size, circle=(*circle, 0)), 0)
+                    for k, light in enumerate((.95, .55, .78, .95), 1):
+                        y = min(k*3, 6)
+                        at = ground(screen(0, y, 0, size, circle=(*circle, light)), k*.8)
+                        self.assertIsNotNone(at)
+                        self.assertLess(hypot(at[0], at[1]-y), .3)
+                        self.assertLess(abs(at[2]), 2)
+
     def walk(self, steps, size=(3840, 2160)):
         """steps：[(走几秒, 转多少度)]，每秒 4.4 米，每 .2 秒看一张。返回最远差了多少米、多少度。"""
         ground, t, x, y, yaw, worst = Ground(), 0., 0., 0., 30., (0., 0.)

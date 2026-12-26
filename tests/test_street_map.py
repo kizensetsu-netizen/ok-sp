@@ -5,8 +5,11 @@ import unittest
 import cv2
 import numpy as np
 
+from src.daily_flow.modules import street_vision as sv
 from src.daily_flow.modules.marker_vision import MAP_METRES
 from src.daily_flow.modules.street_map import BLOCKED, CELL, FREE, RADIUS, UNKNOWN, plan, read
+from tests.test_street_ground import pulse
+from tests.test_street_vision import street as ring_screen
 
 
 def street():
@@ -29,6 +32,40 @@ def blank():
 
 
 class ReadTest(unittest.TestCase):
+    def test_white_tint_does_not_turn_a_roof_into_a_road(self):
+        for light in (.3, .4):
+            image = street()
+            y, x = np.ogrid[:420, :420]
+            inside = np.hypot(x-105, y-180) <= 136
+            image[inside] = image[inside]+(255-image[inside])*light
+            cv2.circle(image, (105, 180), 136, (245,)*3, 4)
+            arrow(image)
+            grid = read(image)
+            self.assertEqual(grid[RADIUS, RADIUS-35], BLOCKED)
+            self.assertEqual(grid[RADIUS-35, RADIUS], FREE)
+
+    def test_quest_circle_across_the_road_and_a_roof(self):
+        for light in (.55, .95):
+            image = street()
+            pulse(image, (246, 179), 38, light, 2)
+            arrow(image)
+            for h in (2160, 1440, 1080):
+                with self.subTest(light=light, h=h):
+                    frame = ring_screen((h*16//9, h), sv.RED, 40, 14, 20)
+                    disc = frame[40:250, 90:300]
+                    size = round(420*h/2160)
+                    small = cv2.resize(image, (size, size), interpolation=cv2.INTER_AREA)
+                    small = cv2.resize(small, (210, 210), interpolation=cv2.INTER_AREA)
+                    y, x = np.ogrid[:210, :210]
+                    inside = np.hypot(x-101, y-102) < 75
+                    disc[inside] = small[inside]
+                    grid = read(frame)
+                    self.assertIsNotNone(grid)
+                    self.assertEqual(grid[RADIUS-20, RADIUS+36], BLOCKED)
+                    self.assertTrue((grid[RADIUS-52:RADIUS-15, RADIUS] == FREE).all())
+                    self.assertAlmostEqual(plan(grid, 0, 26).heading, 0, delta=3)
+                    self.assertEqual(sv.read_ring(frame).color, sv.RED)
+
     def test_street_at_each_size(self):
         for h in (2160, 1440, 1080, 720):
             for light in (1., .82):

@@ -137,6 +137,20 @@ class Roads(unittest.TestCase):
             self.assertIn('照走过的路去'+self.name, self.notes)
             self.assertFalse(self.file.exists())
 
+    def test_no_detour_message_when_the_walk_ends(self):
+        city = Block()
+        city.walls = []
+        self.roads = {(self.name, 160): (((0, 156),), ())}
+        look, real = city.look, city.mark
+
+        def seen():
+            city.unmapped = city.now >= 25
+            return look()
+        city.look, city.mark = seen, lambda: real() if city.now < 20 else None
+        with self.visit(city) as run:
+            self.assertFalse(run.search(city.tracked))
+        self.assertEqual(self.notes[-2:], ['照走过的路去'+self.name, '没走到'+self.name])
+
     def test_resume_after_red_and_end_on_time(self):
         city = Block()
         with self.visit(city) as run:
@@ -244,6 +258,7 @@ class Roads(unittest.TestCase):
             self.assertEqual(len(route.path), 2)
             self.assertIsNotNone(route.turn((6, 12, 0), blocked=True))
             self.assertIsNone(route.turn((6, 13, 0), blocked=True))
+            self.assertEqual(self.notes[-1], '这条路走不通，自己找')
         self.assertFalse(self.route(80).path)
         self.assertTrue(self.route(100).path)
 

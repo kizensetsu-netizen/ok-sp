@@ -180,19 +180,18 @@ class Route:
         self.path, self.lap, self.arrived = [*self.path, *self.lap], (), False
 
     def fail(self):
-        """这条路断了：自己绕，绕过去以后碰到后面的路再接着走。断了三次就不再走它。"""
+        """记下哪里断了。只有还要接着走时才报接下来的走法。"""
         self.breaks += 1
         self.direct, self.lost = False, self.track[-1]
         if self.breaks < 3 and len(self.path)-self.index > 1:
-            self.say('这里走不通，自己绕过去')
-            return
+            return '这里走不通，自己绕过去'
         self.path, self.lap = [], ()
-        self.say('这条路走不通，自己找')
         if self.learned:
             self.learned['failed'] += 1
             if self.learned['failed'] == 2:
                 self.roads.remove(self.learned)
             _save(self.file, self.roads)
+        return '这条路走不通，自己找'
 
     def _rejoin(self, at, here):
         """绕开断的地方以后，离后面哪一段路不到两米半，就从那里接上。"""
@@ -214,7 +213,7 @@ class Route:
             again = self.direct and self.bumps and dist(here, self.bumps[-1]) < 8
             self.bumps.append(here)
             if again:
-                self.fail()
+                self.say(self.fail())
                 return None
             self.direct = True
         elif self.direct and self.bumps and dist(here, self.bumps[-1]) > 8:
@@ -224,7 +223,7 @@ class Route:
             self.direct = False
             if self.index == len(self.path):
                 if not nearby:
-                    self.fail()
+                    self.say(self.fail())
                     return None
                 if not self.lap:
                     self.path = []

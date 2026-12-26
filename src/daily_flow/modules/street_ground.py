@@ -11,6 +11,8 @@ SIDE = 1600                             # 拼起来的地面多少像素见方�
 ARROW, RIM, HALF = 13, 66, 45           # 中间的箭头、没有方位字母的范围、每次拿多大一块去对
 FASTEST = 7.                            # 每秒最多走多少米：只在走得到的地方找
 GOOD = .6                               # 相似度。实录里对得上的多半在 .85 以上，最低 .66
+ARC = 64                                # 任务白边至少要对上多少个点。12-26 录像最暗时约 80 个
+SMALL, LARGE = 18, 115                  # 找白圈的半径范围。录像里约 78 像素
 
 
 def _circle():
@@ -27,6 +29,61 @@ def _spokes():
 INSIDE, SPOKES, RADII = _circle(), _spokes(), np.arange(ARROW+4, RIM-4)[:, None]
 
 
+def quest_area(area):
+    """任务白圈内离边缘多少像素，圈外为负。只看小地图里侧，避开箭头和最外圈。"""
+    b, _, r = cv2.split(area)
+    light = cv2.min(b, r)
+    smooth = cv2.GaussianBlur(light, (5, 5), 1)
+    dx, dy = (cv2.Sobel(smooth, cv2.CV_32F, i, 1-i) for i in (1, 0))
+    strength = cv2.magnitude(dx, dy)
+    mid = len(area)//2
+    y, x = np.ogrid[-mid:mid+1, -mid:mid+1]
+    band = (x*x+y*y < RIM**2) & (x*x+y*y > 14**2)
+    edge = (cv2.Canny(light, 100, 170) > 0) & (cv2.dilate(light, None) > 129) & (strength > 155)
+    j, i = np.nonzero(edge & band)
+    if len(i) < ARC:
+        return None
+
+    # 每段白边往亮的一侧找圆心。每四像素一格，圆心可以在图外。
+    u, v = dx[j, i]/strength[j, i], dy[j, i]/strength[j, i]
+    i, j = i-mid, j-mid
+    radii = np.arange(SMALL, LARGE, 3, dtype=np.float32)[:, None]
+    side = 2*((RIM+LARGE)//4+3)
+    a, b = (np.rint((p+d*radii)/4).astype(np.int32)+side//2 for p, d in ((i, u), (j, v)))
+    votes = np.bincount((b*side+a).ravel(), minlength=side**2).reshape(side, side)
+    votes = cv2.GaussianBlur(votes.astype(np.float32), (5, 5), 1)
+    row, col = np.nonzero((votes == cv2.dilate(votes, None)) & (votes > 3))
+    if not len(row):
+        return None
+    top = np.argsort(votes[row, col])[-12:]
+    a, b = (4*(p[top, None]-side//2) for p in (col, row))
+
+    # 有多少边缘朝向同一处、半径也相同？先粗找，再用弧上的点拟合圆，排除直墙和图标。
+    dist = np.hypot(i-a, j-b)
+    inward = (a-i)*u+(b-j)*v > .93*dist
+    hist = np.zeros((len(a), LARGE+5), np.float32)
+    rows, cols = np.nonzero(inward & (dist < LARGE+4))
+    np.add.at(hist, (rows, np.rint(dist[rows, cols]).astype(int)), 1)
+    count = cv2.boxFilter(hist, -1, (7, 1), normalize=False)
+    _, peak, _, (radius, k) = cv2.minMaxLoc(count[:, SMALL:LARGE])
+    if peak < ARC:
+        return None
+    radius += SMALL
+    distance = dist[k]
+    for width in (4, 2):
+        arc = (abs(distance-radius) < width) & inward[k]
+        xx, yy = i[arc], j[arc]
+        cx, cy, c = np.linalg.lstsq(np.column_stack((2*xx, 2*yy, np.ones(len(xx)))), xx*xx+yy*yy, rcond=None)[0]
+        radius = np.sqrt(c+cx*cx+cy*cy)
+        distance = np.hypot(i-cx, j-cy)
+    support = ((abs(distance-radius) < 1.3) & inward[k]).sum()
+    if SMALL <= radius <= LARGE and support >= ARC:
+        depth = radius-np.hypot(x-cx, y-cy)
+        # 用两像素宽的带子估算可见弧长，至少一半能对上，不能只凭几条屋檐拼成圆。
+        if 4*support >= ((abs(depth) < 1) & band).sum():
+            return depth
+
+
 def _read(frame):
     """小地图的灰度图，以及哪些地方是地面：箭头和图标盖住的不算。"""
     (x, y, _), size = MAP_AT, 2*RIM+1
@@ -36,6 +93,9 @@ def _read(frame):
     dark, light = area.min(axis=2).astype(np.int16), area.max(axis=2)
     blue, red = area[..., 0].astype(np.int16), area[..., 2].astype(np.int16)
     icon = (dark > 165) | (blue-red > 45) & (light > 110) | (red-blue > 40) & (light > 200)
+    depth = quest_area(area)
+    if depth is not None:
+        icon |= depth >= -2   # 连同缩放时混入白边的像素一起去掉，既不拿来定位，也不拼进地面
     return cv2.cvtColor(area, cv2.COLOR_BGR2GRAY), INSIDE & (cv2.dilate(icon.astype(np.uint8), np.ones((5, 5), np.uint8)) == 0)
 
 
