@@ -69,14 +69,16 @@ HTTP 安装版和便携版每次打开助手时会在后台检查一次正式版
 ## 快速开始
 
 1. 启动 `ok-sp.exe` 即可打开助手。简中 PC 客户端建议使用无黑边的 16:9 窗口，优先 1920×1080。分辨率不对（如 1920×1200）时，点开始后游戏上方会提醒怎么改；「高级」里的 **分辨率不对时自动改** 开着时，助手会直接改成屏幕放得下的标准尺寸（4K、2K、1080p，小屏幕更小）。
-2. 在「任务 → 手动」选任务并点击运行。游戏未打开时，助手会尝试通过官方启动器启动并连接，启动器位于前台时会点击一次「开始游戏」。需要登录或更新时请手动完成。
+2. 选择「任务 → 一键日常」，在「全部」里勾选本轮要做的项目，切到「已选」核对顺序，再点右上角的「运行」。游戏未打开时，助手会尝试通过官方启动器启动并连接，启动器位于前台时会点击一次「开始游戏」。需要登录或更新时请手动完成。
 3. 运行时不要遮挡游戏窗口或操作键鼠；按住 **F10** 可停止当前任务。想在游戏里看进度，可在「高级」打开 **日志小窗** 或按 **F8**；小窗开着时长按 F10 再松开，可以开启最近用过的任务。
 
-![ok-sp 一键日常任务页](docs/daily-ui.png)
+![晴空渐变主题下的一键日常任务页，左侧为任务列表，右侧可勾选日常项目](docs/daily-ui.png)
+
+*图为开发版的一键日常页。点击任务卡右侧的箭头可调整设置。想使用图中的背景，在窗口右上角的「外观」里选择「晴空渐变」。*
 
 ### 普通桌面自动启动
 
-任务页的手动任务按一键日常、自动历练、咖啡工坊、红藤秘弈、希尔伯特旅馆、自动悬赏、自动刷狼人排列，顺序不代表命令行编号。自动战斗、自动剧情和地图快速传送在「实时辅助」分类里，是常驻开关；单场的自动战斗只能从命令行启动。普通桌面 `-t 1` 只启动并登录，原一键日常计划请改用 `-t DailyUnifiedTask`。`-t 3`、`-t 4` 咖啡工坊和红藤秘弈，`-t 6`、`-t 7`、`-t 8` 自动战斗、自动历练和希尔伯特旅馆。独立地产入口和骑术任务已下线，旧版的 `-t 2`、`-t 5`、`--activities -t 3` 及其任务名会停止并提示调整计划任务，地产收益请用一键日常领取。新建计划可直接用任务类名，例如 `-t TrainingTask`。
+任务页的手动任务按一键日常、自动重案回顾、自动历练、咖啡工坊、红藤秘弈、希尔伯特旅馆、自动悬赏、自动刷狼人排列，顺序不代表命令行编号。自动战斗、自动剧情和地图快速传送在「实时辅助」分类里，是常驻开关；单场的自动战斗只能从命令行启动。普通桌面 `-t 1` 只启动并登录，原一键日常计划请改用 `-t DailyUnifiedTask`。`-t 3`、`-t 4` 咖啡工坊和红藤秘弈，`-t 6`、`-t 7`、`-t 8` 自动战斗、自动历练和希尔伯特旅馆。独立地产入口和骑术任务已下线，旧版的 `-t 2`、`-t 5`、`--activities -t 3` 及其任务名会停止并提示调整计划任务，地产收益请用一键日常领取。新建计划可直接用任务类名，例如 `-t TrainingTask`。
 
 普通桌面运行 `python main.py -t 1` 时，若当前权限不足，Windows 会先请求管理员授权。确认后，助手会连接已有游戏，或通过官方启动器启动游戏，并尝试登录，不运行日常。分辨率调整沿用图形界面的设置。可搭配 `--combat` 或 `--activities`。带 `-h` 或 `--headless` 时，使用相同的启动流程，不显示主窗口。
 
@@ -90,7 +92,7 @@ HTTP 安装版和便携版每次打开助手时会在后台检查一次正式版
 
 ## 功能
 
-- **一键日常**：城市地产、邮件、城中漫游与足迹，可选地产协助、侦探行令、每日送礼及历练。
+- **一键日常** 可领取城市地产收益、邮件附件、声望奖励、成就奖励、足迹和侦探行令奖励。还可以添加地产协助和每日送礼，在「日常方案」里保存不同组合。重案回顾和自动历练默认关闭，按需设置消耗计划后再开启。
 - **独立任务**：[自动战斗、历练](docs/combat.md)，以及[咖啡工坊、红藤秘弈](docs/activities.md)，[自动悬赏](docs/bounty.md)。
 - **打轴（实验）**：在左侧「打轴」页编好每个人上场后依次做什么，再到「实时辅助」打开「打轴」。战斗时画面上方会显示现在该按什么、后面几步是什么。打轴默认关闭，和「自动战斗（常驻）」开一个就会关掉另一个。开启后默认只提醒，不替玩家按键，游戏的操作模式用经典、简化都行。「谁来打」选「程序打」时用简化模式（用经典模式也会照着打，但化解和闪避要自己按），有倒计时的战斗由助手照着打，你按切人、技能键或持续手动操作时会让开，松手后从你打到的地方接着打。可以按队伍排一套参考轴再改，也可以把轴复制成文字发给别人。
 - **实验与可选**：[希尔伯特旅馆（实验）](docs/combat.md) 可从大世界任何地方启动，停在别的页面时会先退出来，再自己走到旅馆。旅馆的三个层级都能选，默认「辉煌岁月」。旅馆难度默认选最低，也能直接选难度 I～V。所选难度还没解锁时，改打已解锁的最高难度。所选难度还没配队时，打开「旅馆自动选人」会自动配一队，默认关闭，配过的队伍不改。自动刷狼人（实验）照「侦破高危人员」的地图一个个巡逻点找街上的伪装者，揭发并打完；默认只抓，设了领取次数才花空闲行程领古董币。[Windows 子会话](docs/child-session.md)是可选功能，默认关闭。
@@ -114,11 +116,21 @@ HTTP 安装版和便携版每次打开助手时会在后台检查一次正式版
 
 ### 贡献者
 
-<a href="https://github.com/Xicheng-Z/ok-sp/graphs/contributors">
-  <img src="https://contrib.rocks/image?repo=Xicheng-Z/ok-sp" alt="ok-sp 贡献者头像，点击查看贡献记录">
-</a>
+<p>
+  <a href="https://github.com/Xicheng-Z"><img src="https://avatars.githubusercontent.com/u/187289357?v=4&amp;s=104" width="52" height="52" alt="@Xicheng-Z" title="Xicheng-Z"></a>
+  <a href="https://github.com/yyan160"><img src="https://avatars.githubusercontent.com/u/22333122?v=4&amp;s=104" width="52" height="52" alt="@yyan160" title="yyan160"></a>
+  <a href="https://github.com/kizensetsu-netizen"><img src="https://avatars.githubusercontent.com/u/364497987?v=4&amp;s=104" width="52" height="52" alt="@kizensetsu-netizen" title="kizensetsu-netizen"></a>
+  <a href="https://github.com/LevelDownRefine"><img src="https://avatars.githubusercontent.com/u/83861062?v=4&amp;s=104" width="52" height="52" alt="@LevelDownRefine" title="LevelDownRefine"></a>
+  <a href="https://github.com/jie200598"><img src="https://avatars.githubusercontent.com/u/247167009?v=4&amp;s=104" width="52" height="52" alt="@jie200598" title="jie200598"></a>
+  <a href="https://github.com/Tofu-22"><img src="https://avatars.githubusercontent.com/u/57919677?v=4&amp;s=104" width="52" height="52" alt="@Tofu-22" title="Tofu-22"></a>
+  <a href="https://github.com/xuan06zyx"><img src="https://avatars.githubusercontent.com/u/126635659?v=4&amp;s=104" width="52" height="52" alt="@xuan06zyx" title="xuan06zyx"></a>
+  <a href="https://github.com/MAXture0716"><img src="https://avatars.githubusercontent.com/u/336318350?v=4&amp;s=104" width="52" height="52" alt="@MAXture0716" title="MAXture0716"></a>
+  <a href="https://github.com/2-07665"><img src="https://avatars.githubusercontent.com/u/239072401?v=4&amp;s=104" width="52" height="52" alt="@2-07665" title="2-07665"></a>
+  <a href="https://github.com/HouV001"><img src="https://avatars.githubusercontent.com/u/127182387?v=4&amp;s=104" width="52" height="52" alt="@HouV001" title="HouV001"></a>
+  <a href="https://github.com/MirrorChyanDesu"><img src="https://avatars.githubusercontent.com/u/277286474?v=4&amp;s=104" width="52" height="52" alt="@MirrorChyanDesu" title="MirrorChyanDesu"></a>
+</p>
 
-感谢每一位提交代码、补充文档、参与实测和反馈问题的朋友。
+感谢每一位提交代码、补充文档、参与实测和反馈问题的朋友。[查看全部贡献记录](https://github.com/Xicheng-Z/ok-sp/graphs/contributors)
 
 ### 特别感谢
 

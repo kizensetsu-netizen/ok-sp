@@ -11,11 +11,13 @@ For the PyAppify version manager, choose the standard `-setup-0.0.29.exe` instal
 ## Running a daily session
 
 1. Use the Simplified Chinese PC client at 1920 × 1080. Any 16:9 client from 1280 × 720 to 3840 × 2160 is accepted, for example 1366 × 768; sizes other than 1920 × 1080 are checked offline only. At any other size or ratio, for example 1920 × 1200, starting from the app shows a notice above the game that says what to change. While **分辨率不对时自动改** is on in the 高级 settings, the app resizes the window itself, to the largest of 3840 × 2160, 2560 × 1440 and 1920 × 1080 that fits the screen, or to a smaller 16:9 size on small screens. A command-line start (`-t`) does not resize; it stops and says what to do. A supported size is changed only if you pass `--resize`. Leave one game window open in the world or on the Esc menu.
-2. Download the Windows x64 `-full-` ZIP from [GitHub Releases](https://github.com/Xicheng-Z/ok-sp/releases/latest), extract it and run the top-level `ok-sp.exe`. All seven tasks are available on a normal launch. A module that needs a missing template cannot claim rewards.
-3. In the manual task list, select **一键日常**, enable only the tasks you intend to run, then click **运行任务** once. Keep the game in the foreground.
+2. Download the Windows x64 `-full-` ZIP from [GitHub Releases](https://github.com/Xicheng-Z/ok-sp/releases/latest), extract it and run the top-level `ok-sp.exe`. A module that needs a missing template cannot claim rewards.
+3. Select **一键日常** (Daily tasks). Choose tasks under **全部** (All), review their order under **已选** (Selected), then click **运行** (Run) in the upper right. Keep the game in the foreground.
 4. Check the result and the local report in `reports/daily/`. If a claim is unresolved, verify it manually before running again. Keep pending records intact.
 
-![Daily task settings](daily-ui.png)
+![Daily tasks in the 晴空渐变 theme, with the task list on the left and selectable cards on the right](daily-ui.png)
+
+*This screenshot shows the development build. Click the arrow on a task card to edit its settings. To use the same background, open 外观 (Appearance) in the upper right of the window and choose 晴空渐变 (Sky Gradient).*
 
 Run `ok-sp.exe --tools` for diagnostics. PyAppify uses GitHub Releases for updates. See the [test record](../TEST-RESULT.txt) and [third-party notices](../THIRD_PARTY.md) for the verification scope and license details.
 
@@ -61,3 +63,7 @@ OK-Manager does not show beta builds. Current beta tags are named `vX.Y.Z-beta.N
 4. Close the running ok-sp, then start `<new folder>\ok-sp\ok-sp.exe`.
 
 The beta folder keeps its settings and pending records apart from the stable folder, and neither knows about the other's records. Before switching back, resolve the beta folder's pending records in the same way. Run the beta manually; do not add it to OK-Manager or let OK-Manager update it.
+
+## Contributors
+
+Thanks to everyone who contributed code, improved the docs, tested the app or reported issues. [Meet the contributors](../README.md#贡献者) · [View contributions on GitHub](https://github.com/Xicheng-Z/ok-sp/graphs/contributors)
