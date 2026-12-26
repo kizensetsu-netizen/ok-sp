@@ -219,6 +219,19 @@ class WeeklyReviewTaskEntryTests(unittest.TestCase):
         self.assertNotIn('自动历练', defaults)
         self.assertNotIn('自动重案回顾', defaults)  # 单独入口本身就是开关
 
+    def test_saved_settings_are_not_read_as_an_old_training_file(self):
+        migrate = type(self.task).load_config.__globals__['migrate_config']
+        saved = {**self.task.default_config, cp.WEEK_MODE_KEY: cp.MODE_COUNT, self.D1 + '次数': 2}
+        config = dict(saved)
+        self.assertEqual(migrate(dict(saved), config), [])
+        self.assertEqual(config, saved)
+        old = {k: v for k, v in saved.items() if k != cp.WEEK_MODE_KEY} | {cp.LEGACY_WEEK_MODE_KEY: cp.MODE_ALL}
+        config = {**self.task.default_config, **old}
+        notes = migrate(old, config)        # 周本自己改过名的设置照常继承
+        self.assertEqual(config[cp.WEEK_MODE_KEY], cp.MODE_ALL)
+        self.assertNotIn('历练', ''.join(notes))
+        self.assertFalse({key for key in config if '历练' in key})
+
     def test_manual_entry_blocks_unselected_and_builds_valid_plan(self):
         self.assertEqual(self.task.build_modules(), [])
         skip = self.task._build_skips[0]

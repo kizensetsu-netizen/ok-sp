@@ -52,7 +52,9 @@ def migrate_config(raw, config):
     旧版（没有「历练精力消耗」但有旧历练键）标记为「旧版预算」，仍按旧预算/倍率/预留/授权执行；
     全新配置保留默认「全部消耗」（自动历练总开关仍默认关闭）。
     """
-    notes = list(training_run.migrate_daily(raw, config) or [])
+    # 单独的「自动重案回顾」没有历练设置。照历练的旧文件处理，每次启动都会误报已关闭历练和消费授权。
+    training = training_run.training_options.AUTO in config
+    notes = list(training_run.migrate_daily(raw, config) or []) if training else []
     if '重案回顾（每周）' in raw:
         # config 已合并了新默认值；只有旧文件里还没有新键时才继承旧开关。
         if WEEKLY_TOGGLE not in raw:
@@ -71,7 +73,9 @@ def migrate_config(raw, config):
             notes += task_settings.rename(raw, config, {old: new})
             raw.pop(old, None)
             config.pop(old, None)
-    return notes + consumption.migrate_training(raw, config) + consumption.migrate_weekly(raw, config)
+    if training:
+        notes += consumption.migrate_training(raw, config)
+    return notes + consumption.migrate_weekly(raw, config)
 
 
 def preview(daily, config, shared, estimate):
