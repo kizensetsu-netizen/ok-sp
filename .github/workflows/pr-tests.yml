@@ -47,7 +47,9 @@ jobs:
           - part: 3
             pattern: 'test*t.py'
           - part: 4
-            pattern: 'test*[!det].py'
+            pattern: 'test*s.py'
+          - part: 5
+            pattern: 'test*[!dest].py'
     outputs:
       started: ${{ steps.start.outputs.time }}
     env:

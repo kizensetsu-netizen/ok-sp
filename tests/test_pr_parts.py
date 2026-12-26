@@ -26,9 +26,9 @@ class PrPartsTests(unittest.TestCase):
         self.assertLess(check, installs[0])
 
     def test_each_file_runs_in_exactly_one_group(self):
-        self.assertEqual(re.findall(r'^ +- part: (\d+)$', WORKFLOW, re.M), ['1', '2', '3', '4'])
+        self.assertEqual(re.findall(r'^ +- part: (\d+)$', WORKFLOW, re.M), ['1', '2', '3', '4', '5'])
         patterns = re.findall(r"^ +pattern: '([^']+)'$", WORKFLOW, re.M)
-        self.assertEqual(len(patterns), 4)
+        self.assertEqual(len(patterns), 5)
         self.assertIn("python -m unittest discover -s tests -p '${{ matrix.pattern }}' -v", WORKFLOW)
         names = {path.name for path in TESTS.glob('test*.py')}
         # 包括短文件名、尚未出现的首字母和后缀。

@@ -117,7 +117,7 @@ class WorkflowTests(unittest.TestCase):
 
     def test_all_files_run_once_with_packaged_python(self):
         patterns = re.findall(r"^ +pattern: '([^']+)'$", self.parts, re.M)
-        self.assertEqual(len(patterns), 4)
+        self.assertEqual(len(patterns), 5)
         self.assertIn('PATTERN: ${{ matrix.pattern }}', self.parts)
         self.assertIn('Set-Location "$app/working"', self.parts)
         self.assertIn('& "$app/python/python.exe"', self.parts)
