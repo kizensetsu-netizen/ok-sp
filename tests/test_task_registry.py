@@ -209,7 +209,7 @@ class PageTests(unittest.TestCase):
                                  [(title, names) for title, names in expected if names])
                 self.assertEqual([r.task for r in view.rows if r.live], triggers)
 
-    def combat_page(self, original=False, flags=()):
+    def combat_page(self, original=False, flags=(), saved=False):
         from ok import og
         from ok.ui.qt.tasks.tasks_page import TasksPage
         from ok.util.config import Config
@@ -227,11 +227,18 @@ class PageTests(unittest.TestCase):
             executor.trigger_tasks, executor.onetime_tasks = [live], [once]
         executor.onetime_task_queue = []
         executor.paused = True
+        executor.start = Mock()
+        executor.connected = Mock(return_value=True)
+        executor.exclusive_owner = None
+        if saved:
+            Path(folder, 'CombatAssist.json').write_text('{"_enabled": true}', encoding='utf-8')
         for task in (once, *executor.trigger_tasks):
             task.load_config()
             task._enabled = False
+        if live:
+            live.on_create()
         self.enterContext(patch.object(og, 'executor', executor, create=True))
-        app = SimpleNamespace(tr=lambda s: s, start_controller=SimpleNamespace(start=Mock()))
+        app = SimpleNamespace(tr=lambda s: s, start_controller=SimpleNamespace(start=Mock(), starting=False))
         self.enterContext(patch.object(og, 'app', app, create=True))
         self.enterContext(patch.object(og, 'task_manager', None, create=True))
         self.enterContext(patch.object(motion, 'animations', lambda: False))
@@ -252,6 +259,103 @@ class PageTests(unittest.TestCase):
         self.addCleanup(page.hide)
         self.app.processEvents()
         return page, live, once, path
+
+    def assist_page(self, original, saved=False):
+        from ok.core.events import communicate, EventSignal
+        from ok.ui.qt.tasks import tasks_page
+        from src import task_settings
+        for name in ('task', 'executor_paused'):
+            self.enterContext(patch.object(communicate, name, EventSignal(name)))
+        task_settings.install()
+        page, live, once, _ = self.combat_page(original, saved=saved)
+        # 在界面线程里同步完成开关动作，只替换这两个入口用的线程。
+        threads = SimpleNamespace(Thread=lambda target, **kw: SimpleNamespace(start=target))
+        for module in (tasks_page, task_settings):
+            self.enterContext(patch.object(module, 'threading', threads, create=True))
+        ex = live.executor
+
+        def pause(value):
+            ex.paused = value
+            communicate.executor_paused.emit(value)
+
+        ex.start.side_effect = lambda: pause(False)
+        ex.pause = Mock(side_effect=lambda: pause(True))
+        ex.interaction = Mock()
+        ex.enqueue_onetime_task, ex.remove_onetime_task, ex._wake_executor = Mock(), Mock(), Mock()
+        return page, live, once
+
+    def check_hint(self, page, live, shown):
+        hint = '还没开始看画面，点右上角「启动ok-sp助手」'
+        if hasattr(page, 'desk'):
+            self.assertEqual(page.desk.sub.now == hint, shown)
+            self.assertEqual(bool(page.desk.list.idle.to), shown)
+        else:
+            self.assertEqual(page.detail.status_label.isVisible(), shown)
+            if shown:
+                self.assertEqual(page.detail.status_label.text(), hint)
+            self.assertEqual(page.rows[live].description_label.toolTip() == hint, shown)
+
+    def test_assist_switch_and_f10(self):
+        from ok import og
+        from src.overlay_keys import Hotkeys
+        for original in (True, False):
+            with self.subTest(original=original):
+                page, live, _ = self.assist_page(original)
+                ex = live.executor
+                switch = page.detail.trigger_switch if original else page.desk.power
+                if original:
+                    page.rows[live].switch.click()
+                else:
+                    page.desk.list._switch(page.desk.list.rows[0])
+                ex.start.assert_called_once_with()
+                self.check_hint(page, live, False)
+                switch.click()
+                self.assertFalse(live.enabled)
+                self.assertFalse(ex.paused)
+                switch.click()
+                ex.start.assert_called_once_with()
+                keys = Hotkeys(None, None)
+                keys.stopping = True
+                keys.stop_assists()
+                self.assertTrue(live.enabled)
+                self.check_hint(page, live, True)
+                switch.click()
+                self.check_hint(page, live, False)
+                ex.connected.return_value = False
+                switch.click()
+                ex.start.assert_called_once_with()
+                self.check_hint(page, live, True)
+                ex.start()
+                self.check_hint(page, live, False)
+                og.app.start_controller.start.assert_not_called()
+
+    def test_saved_assist_only_shows_hint(self):
+        for original in (True, False):
+            with self.subTest(original=original):
+                page, live, _ = self.assist_page(original, saved=True)
+                self.assertTrue(live.enabled)
+                live.executor.start.assert_not_called()
+                self.check_hint(page, live, True)
+                switch = page.detail.trigger_switch if original else page.desk.power
+                switch.click()
+                switch.click()
+                live.executor.start.assert_called_once_with()
+                self.check_hint(page, live, False)
+
+    def test_assist_does_not_resume_other_work(self):
+        from ok import og
+        page, live, once = self.assist_page(False)
+        ex = live.executor
+        for owner, key, value in ((og.app.start_controller, 'starting', True),
+                                  (ex, 'onetime_task_queue', [SimpleNamespace(enabled=True)]),
+                                  (once, '_enabled', True), (ex, 'current_task', once),
+                                  (ex, 'exclusive_owner', '其他程序'), (ex, 'current_job', object())):
+            with self.subTest(key=key), patch.object(owner, key, value, create=True):
+                page.desk.power.click()
+                self.assertTrue(live.enabled)
+                ex.start.assert_not_called()
+                self.check_hint(page, live, True)
+                page.desk.power.click()
 
     def test_original_combat_window_starts_single_fight(self):
         from ok import og

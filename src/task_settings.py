@@ -1,11 +1,13 @@
-"""八个手动任务共用的设置布局：首屏常用项加默认收起的「高级设置」。
+"""任务页的实时辅助开关和设置布局：首屏常用项加默认收起的「高级设置」。
 
 布局只用 OK 原生 ``sub_configs``：「高级设置」是一个开关，打开时显示其下各项。
-``install()`` 在界面上补两件 OK 没有的小事，失败时保持原生行为：
+``install()`` 接入实时辅助开关，并给设置表单补两件事：
 展开或收起只改内存，并按 ``config_tooltip`` 给行加悬停提示。``load()`` 保存时不写「高级设置」，
 每次打开都收起。
 本模块不在顶层导入 OK 或 Qt。
 """
+
+import threading
 
 from src.task_registry import ADVANCED
 
@@ -156,7 +158,7 @@ def rename(raw, config, renames):
 
 
 def install():
-    """给 OK 任务设置表单补悬停提示和不落盘的展开开关。不改 site-packages，失败时保持原生表单。"""
+    """接入 OK 任务页，保留原生表单的悬停提示和不落盘的展开开关。"""
     try:
         from ok.ui.qt.tasks.config_form import ConfigForm
     except Exception:
@@ -185,11 +187,69 @@ def install():
 
     setattr(create, _MARK, True)
     ConfigForm._create_config_widget = create
+    _install_assists()
     try:
         name_categories()
     except Exception:
         pass  # 只是分类名称，失败时用 OK 原来的叫法
     return True
+
+
+def assist_hint(task):
+    if getattr(task, 'live_assist', False) and task.enabled and task.executor.paused:
+        return '还没开始看画面，点右上角「启动ok-sp助手」'
+    return ''
+
+
+def _install_assists():
+    """两个界面的列表和详情共用同一个开关入口。恢复配置和刷新页面时不会调用它。"""
+    from ok.ui.qt.tasks import tasks_page as base
+    from src.start_queue import start_watching
+
+    switch = base.set_trigger_enabled
+    refresh_row, refresh_detail = base.TaskRow.refresh, base.TaskDetail.refresh
+    init, dispose = base.TasksPage.__init__, base.TasksPage.dispose
+
+    def set_enabled(task, enabled):
+        if not (enabled and getattr(task, 'live_assist', False) and task.executor.paused):
+            return switch(task, enabled)
+
+        def enable():
+            task.enable()
+            if task.enabled:
+                start_watching(task.executor, base.og.app.start_controller)
+
+        # 和 OK 一样在线程里启用，等互斥的辅助关掉再看画面。
+        threading.Thread(target=enable, name='TaskEnable', daemon=True).start()
+
+    def row_status(row):
+        refresh_row(row)
+        if row.is_trigger and getattr(row.task, 'live_assist', False):
+            hint = assist_hint(row.task)
+            text = hint or base._app_tr(row.task.description)
+            if text != row._description:
+                row._description = text
+                row.description_label.setStyleSheet('font-size: 10px' if hint else '')
+                row._elide_description()
+
+    def detail_status(detail):
+        refresh_detail(detail)
+        if detail.is_trigger and (hint := assist_hint(detail.task)):
+            detail.status_label.setText(hint)
+            detail.status_label.show()
+
+    def build(page, *args, **kwargs):
+        init(page, *args, **kwargs)
+        # 暂停和恢复都没有指定任务，任务页会一起刷新各行和详情。
+        base.communicate.executor_paused.connect(page._on_task_event)
+
+    def close(page):
+        base.communicate.executor_paused.disconnect(page._on_task_event)
+        dispose(page)
+
+    base.set_trigger_enabled = set_enabled
+    base.TaskRow.refresh, base.TaskDetail.refresh = row_status, detail_status
+    base.TasksPage.__init__, base.TasksPage.dispose = build, close
 
 
 CATEGORIES = {'On-demand': '日常与单项', 'Triggers': '实时辅助'}

@@ -25,6 +25,14 @@ def busy(executor):
             or default_lease_manager().held)
 
 
+def start_watching(executor, controller):
+    """手动打开实时辅助时只唤醒执行器，不走会启动游戏的流程。"""
+    if (executor.paused and not controller.starting and executor.exclusive_owner is None
+            and executor.current_task is None and not executor.onetime_task_queue
+            and not busy(executor) and executor.connected()):
+        executor.start()
+
+
 def paused_holder(executor):
     """窗口租约的持有者是不是一个已暂停的任务。它不会自己让开，点「开始」就是要让它继续。"""
     current = getattr(executor, 'current_task', None)

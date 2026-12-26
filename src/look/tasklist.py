@@ -8,8 +8,10 @@ from src import task_registry as registry
 from src.look import glass
 from src.look.controls import LEFT, SWITCH, blend, draw_switch, font, press, ripple, short, solid, symbol, tile, tone, tr, wide
 from src.look.motion import LEAD, LIGHT, PAGE, POP, TRAIL, Spring, clock, cut, mix
+from src.task_settings import assist_hint
 
 TRIAL = '（实验）'
+IDLE = '先点右上角「启动ok-sp助手」'      # 实时辅助开着、助手还没启动时，写在组名右边
 WIDE, SIDE, TOP = 270, 12, 14
 LOOSE, TIGHT = (44, 38, 28), (39, 30, 24)    # 行高、组名高、第一个组名高：放得下时，和最挤的时候
 
@@ -51,6 +53,7 @@ class TaskList(QWidget):
         self.a, self.b = (Spring(0, TRAIL, .05, heard=[self._marked]) for _ in 'ab')
         self.mark = 0., 0.
         self.slide = Spring(0, PAGE, .05, heard=[self.update])
+        self.idle = Spring(0, LIGHT, heard=[self.update])
         self.over, self.zone, self.down, self.last = None, False, None, None
         self.held, self.ink = press(self, self._spill), ripple(self, self._spill)
         self.parts, self.row, self.long, self.deep = [], LOOSE[0], 0, 0
@@ -120,6 +123,9 @@ class TaskList(QWidget):
                 busy = busy or on
             if spring.to != on:
                 spring.aim(on) if show else spring.jump(on)
+        idle = any(row.live and assist_hint(row.task) for row in self.rows)
+        if self.idle.to != idle:
+            self.idle.aim(idle) if show else self.idle.jump(idle)
         if busy != self.busy:
             self.busy = busy
             self.update()
@@ -251,7 +257,7 @@ class TaskList(QWidget):
             if row and zone and not row.live:
                 text = '停止' if row.run.to else '运行'
             elif row:
-                text = tr(str(getattr(row.task, 'description', '') or ''))
+                text = row.live and assist_hint(row.task) or tr(str(getattr(row.task, 'description', '') or ''))
             QToolTip.showText(event.globalPos(), text, self) if text else QToolTip.hideText()
             return True
         return super().event(event)
@@ -268,10 +274,16 @@ class TaskList(QWidget):
             if self.chosen is not None and self.rows:
                 self._mark(p)
             p.setFont(font(12))
-            for title, y in self.heads:
+            for (title, y), (_, rows) in zip(self.heads, self.parts):
                 p.setOpacity(self._near(y, y + 18))
                 p.setPen(tone('text_tertiary'))
                 p.drawText(QRectF(26, y, 200, 18), LEFT, title)
+                if self.idle.x > .01 and any(row.live for row in rows):
+                    p.setOpacity(p.opacity() * cut(self.idle.x))
+                    p.setPen(tone('text_secondary'))
+                    p.setFont(font(11))
+                    p.drawText(QRectF(26, y, WIDE - 26 - 24, 18), Qt.AlignRight | Qt.AlignVCenter, IDLE)
+                    p.setFont(font(12))
             for row in self.rows:
                 if event.region().intersects(QRect(0, int(row.y - self.slide.x), WIDE, self.row)):
                     p.setOpacity(self._near(row.y + 7, row.y + 37))

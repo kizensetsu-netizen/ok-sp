@@ -23,7 +23,7 @@ from src.look.melt import FOLD, seen
 from src.look.motion import (CLOSE, DROP, FLOW, LIGHT, OUT, PAGE, POP, SLIDE, WINDOW, Spring, clock, cut, mix)
 from src.look.popups import Help, Twin
 from src.look.tasklist import TaskList, symbol_of
-from src.task_settings import ADVANCED
+from src.task_settings import ADVANCED, assist_hint
 
 LIST, GAP = 270, 26
 TILE, TALL, SPACE_X, SPACE_Y = 242, 64, 12, 10
@@ -2123,6 +2123,7 @@ class Desk(QWidget):
             return
         active = base.task_active(task)
         if self.trigger:
+            self.sub.say(assist_hint(task) or summary(task), still=True)
             self.go.hide()
             self.hold.hide()
             self.power.show()
