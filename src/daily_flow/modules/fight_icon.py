@@ -1,6 +1,6 @@
 """目标行「击败所有敌人：0/2」：左侧的红底交叉剑证明在战斗，右侧两个数字相同证明已打完。
 
-街头揭发和剧情里的战斗没有倒计时，靠图标确认目标是「击败敌人」。图标不透明，模板只取圆内，不含会变的背景。
+街头揭发和剧情里的战斗没有倒计时，靠图标确认目标是「击败敌人」。图标是圆的，只比圆内：四角透出后面的街景，天空一亮就对不上。
 最后一个敌人倒下后图标还会留约 2 秒，所以另看数字。cleared 不认具体是几，只比较斜杠两边的字形；single 只认「0/1」。
 倒计时消失后由 full 读文字。"""
 import re
@@ -10,7 +10,8 @@ from unicodedata import normalize
 import numpy as np
 
 BOX = (20, 235, 90, 308)  # 1080p 坐标
-SCORE = .70  # 实测 4K 原图及其缩成 2K、1K：战斗中 0.73～1.00，其余约 2600 张最高 0.49
+SCORE = .70  # 12-26 实录：战斗中 0.83～1.00，其余画面最高 0.41
+DISC = 13.2  # 图标圆的半径
 RED = 20  # 图标范围内红色比蓝、绿的平均值至少高这么多；实测真图标 33 以上
 SLASH = .65  # 斜杠不在原位（别的文字、被特效盖住）就不判断
 CELL = 13    # 一个数字的宽度；左边是两位数时，斜杠也往右移这么多
@@ -32,6 +33,17 @@ def _image(name, flag):
     return _cache[name]
 
 
+def _inside(area, icon):
+    """圆内最像的地方有多像，左上角在哪。"""
+    import cv2
+    edge = np.arange(len(icon))-(len(icon)-1)/2
+    disc = (np.hypot(edge, edge[:, None]) <= DISC).astype(np.uint8)
+    score = cv2.matchTemplate(area, icon, cv2.TM_CCOEFF_NORMED, mask=disc if icon.ndim == 2 else cv2.merge([disc]*3))
+    score[~(score <= 1.001)] = -1       # 整块一个颜色的地方算不出来，得数没有意义
+    _, best, _, at = cv2.minMaxLoc(score)
+    return best, at
+
+
 def _locate(frame):
     """图标左上角；没有图标时为 None。整行文字随图标一起左右浮动几像素。"""
     import cv2
@@ -40,10 +52,10 @@ def _locate(frame):
         return None
     x, y, r, b = BOX
     area = frame[y:b, x:r, :3]
-    _, score, _, at = cv2.minMaxLoc(cv2.matchTemplate(area, icon, cv2.TM_CCOEFF_NORMED))
+    score, at = _inside(area, icon)
     if score < SCORE:
         # 火光和红色滤镜把背景染得和红底图标差不多，彩色比对会掉到 0.47；只看三个颜色里最暗的一个仍有 0.70 以上。
-        _, score, _, at = cv2.minMaxLoc(cv2.matchTemplate(area.min(2), icon.min(2), cv2.TM_CCOEFF_NORMED))
+        score, at = _inside(area.min(2), icon.min(2))
         blue, green, red = area[at[1]:at[1]+icon.shape[0], at[0]:at[0]+icon.shape[1]].mean((0, 1))
         if red-max(blue, green) < RED:
             return None

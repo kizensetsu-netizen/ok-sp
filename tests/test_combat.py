@@ -88,6 +88,24 @@ class CombatReadTests(unittest.TestCase):
                 self.image[258:258+icon.shape[0], 38:38+icon.shape[1]] = np.clip(tinted, 0, 255)
                 self.assertTrue(fight_icon.visible(self.image))
 
+    def test_swords_are_found_whatever_shows_around_the_round_icon(self):
+        # 12-26 实录：图标后面是傍晚的亮天空，连四角一起比只有 0.51，常驻自动战斗十几秒没有接手。
+        import cv2
+        from src.daily_flow.modules import fight_icon
+        icon = fight_icon._image('sp_auto_fight_icon_1920x1080_38_258.png', cv2.IMREAD_COLOR)
+        size = len(icon)
+        edge = np.arange(size)-(size-1)/2
+        inside = np.hypot(edge, edge[:, None]) <= 14
+        fade = np.linspace(-25, 25, 1920)[:, None]
+        for sky in ((205, 195, 240), (250, 250, 250), (90, 200, 250), (20, 20, 20)):
+            with self.subTest(sky=sky):
+                self.image[:] = np.clip(np.array(sky)+fade, 0, 255)
+                self.assertFalse(fight_icon.visible(self.image))
+                for weight in (1, .8):      # 图标不透明，和透出一点天空
+                    spot = self.image[258:258+size, 38:38+size]
+                    spot[inside] = np.clip(icon*weight+np.array(sky)*(1-weight), 0, 255)[inside]
+                    self.assertTrue(fight_icon.visible(self.image), weight)
+
     def test_red_swords_stand_in_for_unreadable_objective_text(self):
         import cv2
         from src.daily_flow.modules import fight_icon
