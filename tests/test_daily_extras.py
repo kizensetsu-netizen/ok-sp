@@ -11,7 +11,7 @@ from src.daily_flow.report import DailyReport, result_rows
 from src.daily_flow.window_retry import INTERRUPTIONS
 
 HAS_OK = all(importlib.util.find_spec(name) for name in ('ok', 'numpy', 'PySide6'))
-HOTEL, COFFEE, IDLE, VINE, STREET, BOUNTY = extras.TASKS
+COFFEE, IDLE, VINE, STREET, HOTEL, BOUNTY = extras.TASKS
 
 
 def ending(kind, reason='原因', pending=False):
@@ -168,19 +168,30 @@ class ExtraTests(unittest.TestCase):
     def test_order_keeps_them_behind_the_daily_items(self):
         with patch.object(daily_order, 'shown', True):
             config = {}
-            daily_order.save(config, [VINE, '侦探行令', HOTEL, '邮件'])
+            daily_order.save(config, [HOTEL, '侦探行令', VINE, '邮件'])
             line = daily_order.arranged(config)
             self.assertEqual(sorted(line[:len(daily_order.DAILY)]), sorted(daily_order.DAILY))
             self.assertLess(line.index('侦探行令'), line.index('邮件'))
-            self.assertEqual([key for key in line if key in (VINE, HOTEL)], [VINE, HOTEL])
+            self.assertEqual([key for key in line if key in (VINE, HOTEL)], [HOTEL, VINE])
             self.assertEqual(sorted(line[len(daily_order.DAILY):]), sorted(extras.TASKS))
             config.update({HOTEL: True, VINE: True, COFFEE: False, IDLE: '是'})
-            self.assertEqual(extras.chosen(config), [VINE, HOTEL])
-        self.assertEqual(extras.chosen(config), [HOTEL, VINE])      # 原版界面按默认先后
+            self.assertEqual(extras.chosen(config), [HOTEL, VINE])
+        self.assertEqual(extras.chosen(config), [VINE, HOTEL])      # 原版界面按默认先后
 
     def test_every_one_has_an_id_and_a_task(self):
         self.assertEqual(list(extras.TASKS), list(daily_order.EXTRAS.values()))
         self.assertFalse(set(daily_order.EXTRAS) & set(daily_order.MODULES))
+
+    def test_hunt_before_hotel_unless_the_user_reordered_them(self):
+        config = {'自动刷狼人': True, '希尔伯特旅馆': True, daily_order.KEY: []}
+        with patch.object(daily_order, 'shown', True):
+            self.assertEqual(extras.chosen(config), ['自动刷狼人', '希尔伯特旅馆'])
+            order = daily_order.arranged(config)
+            order.remove('自动刷狼人')
+            order.append('自动刷狼人')
+            daily_order.save(config, order)
+            self.assertEqual(extras.chosen(config), ['希尔伯特旅馆', '自动刷狼人'])
+            self.assertEqual(config[daily_order.KEY], order)
 
 
 @unittest.skipUnless(HAS_OK, '需要 OK 和 numpy')

@@ -635,6 +635,9 @@ class Street:
                       button=lambda frame, task, name: (1491, 989) if frame.page == 'map' and self.panel and name == ui.GOTO else None)))
 
 
+HINT = '。如果打过希尔伯特旅馆，返回登录界面再进来试试'
+
+
 def end(reason, walked, seen, caught, claimed=0, chosen=16, skipped=''):
     return f'{reason}。选了 {chosen} 个巡逻点，走到 {walked} 个，看到 {seen} 个可疑的人，抓到 {caught} 个，领奖 {claimed} 次{skipped}'
 
@@ -705,7 +708,11 @@ class FlowTests(Records):
 
     def test_an_empty_city_is_walked_once_around(self):
         street = Street(tracked=SPOTS[5])
-        self.assertEqual(self.play(street), end('选的巡逻点走完一圈了', 16, 0, 0))
+        text = self.play(street)
+        self.assertEqual(text, end('选的巡逻点走完一圈了', 16, 0, 0)+HINT)
+        result = stop_outcome.hunt_result('自动刷狼人', text, self.info, stop_outcome.Run())
+        self.assertEqual(result.kind, Kind.FINISHED)
+        self.assertIn(HINT, result.brief())
         self.assertEqual(street.visited, list(SPOTS[5:]+SPOTS[:5]))
         self.assertLess(street.now, 45*60)
 
@@ -1007,8 +1014,18 @@ class FlowTests(Records):
 
     def test_only_the_chosen_spots_are_visited(self):
         street = Street(tracked=SPOTS[5])
-        self.assertEqual(self.play(street, **{hunt.WHERE: [str(SPOTS[2]), str(SPOTS[9])]}), end('选的巡逻点走完一圈了', 2, 0, 0, chosen=2))
+        self.assertEqual(self.play(street, **{hunt.WHERE: [str(SPOTS[2]), str(SPOTS[9])]}), end('选的巡逻点走完一圈了', 2, 0, 0, chosen=2)+HINT)
         self.assertEqual(street.visited, [SPOTS[9], SPOTS[2]])
+
+    def test_no_login_hint_for_one_visit_or_someone_seen_but_not_caught(self):
+        chosen = {hunt.WHERE: list(map(str, SPOTS[:2]))}
+        street = Street()
+        street.deaf = {SPOTS[1]}
+        self.assertNotIn('返回登录界面', self.play(street, **chosen))
+        street = Street(wolf(SPOTS[0], hidden=True))
+        text = self.play(street, **chosen)
+        self.assertIn('走到 2 个，看到 1 个可疑的人，抓到 0 个', text)
+        self.assertNotIn('返回登录界面', text)
 
     def test_settings_that_make_no_sense_fall_back_to_the_defaults(self):
         for config in ({}, {hunt.LIMIT: None, hunt.CLAIMS: '3', hunt.WHERE: None}, {hunt.LIMIT: True, hunt.WHERE: ['海边的狼人']}):
@@ -1407,7 +1424,7 @@ class FlowTests(Records):
         street = Street()
         street.deaf = {SPOTS[1], SPOTS[4]}
         skipped = f'。{SPOTS[1]}在地图上点不开、{SPOTS[4]}在地图上点不开'
-        self.assertEqual(self.play(street), end('选的巡逻点走完一圈了', 14, 0, 0, skipped=skipped))
+        self.assertEqual(self.play(street), end('选的巡逻点走完一圈了', 14, 0, 0)+HINT+skipped)
         self.assertEqual(street.visited, [spot for spot in SPOTS if spot not in street.deaf])
 
     def test_a_map_that_closes_by_itself_gets_no_click(self):

@@ -536,7 +536,7 @@ class PageTests(unittest.TestCase):
                 self.assertCountEqual(advanced, getattr(task, 'advanced_keys', ()))
         daily = tasks['DailyUnifiedTask']
         self.assertEqual(daily_order.DEFAULT, ('城市地产', '地产协助', '邮件', '声望奖励', '成就奖励', '自动历练', '每日送礼', '城中漫游/足迹',
-                                               '侦探行令', '希尔伯特旅馆', '咖啡工坊', '速清空闲行程', '红藤秘弈', '自动刷狼人', '自动悬赏'))
+                                               '侦探行令', '咖啡工坊', '速清空闲行程', '红藤秘弈', '自动刷狼人', '希尔伯特旅馆', '自动悬赏'))
         self.assertEqual([k for k in daily_order.DEFAULT if daily.default_config[k]], ['城市地产', '邮件', '声望奖励', '成就奖励', '城中漫游/足迹', '侦探行令'])
         after = desk.after_items(daily)
         self.assertEqual([row[0] for row in after], list(daily_order.EXTRAS.values()))

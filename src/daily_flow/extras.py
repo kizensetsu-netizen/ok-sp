@@ -10,8 +10,8 @@ from src.daily_flow.failure import Kind, redact
 from src.daily_flow.journal import ActionJournal
 from src.daily_flow.window_retry import INTERRUPTIONS
 
-TASKS = {'希尔伯特旅馆': 'HotelTask', '咖啡工坊': 'CoffeeTask', '速清空闲行程': 'CoffeeIdleTask',
-         '红藤秘弈': 'VineTask', '自动刷狼人': 'StreetHuntTask', '自动悬赏': 'BountyTask'}
+TASKS = {'咖啡工坊': 'CoffeeTask', '速清空闲行程': 'CoffeeIdleTask', '红藤秘弈': 'VineTask',
+         '自动刷狼人': 'StreetHuntTask', '希尔伯特旅馆': 'HotelTask', '自动悬赏': 'BountyTask'}
 IDS = {key: module for module, key in daily_order.EXTRAS.items()}
 STOPPED = '前面停下了，没有执行。'
 DESCRIPTIONS = {key: '日常做完后接着跑，用它自己的设置。' for key in TASKS}

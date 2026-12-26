@@ -933,5 +933,6 @@ class HuntRun(BountyRun):
     def finish(self, reason):
         """退回大世界，返回本次的结果说明。"""
         self.home()
+        hint = '。如果打过希尔伯特旅馆，返回登录界面再进来试试' if self.walked >= 2 and not self.seen else ''
         return (f'{reason}。选了 {len(self.plan.spots)} 个巡逻点，走到 {self.walked} 个，看到 {self.seen} 个可疑的人，'
-                f'抓到 {len(self.done)} 个，领奖 {len(self.claimed)} 次' + ('。' + '、'.join(self.skipped) if self.skipped else ''))
+                f'抓到 {len(self.done)} 个，领奖 {len(self.claimed)} 次{hint}' + ('。' + '、'.join(self.skipped) if self.skipped else ''))
