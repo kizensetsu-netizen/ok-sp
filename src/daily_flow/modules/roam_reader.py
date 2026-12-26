@@ -48,6 +48,18 @@ def _rows_all_read(rows, marks):
         for line in lines)
 
 
+def _first_open(rows):
+    # 先用奖励、按钮和进度定位首行，避免漏读其中一项时错用下一行。
+    # 沿用 _claims 的按钮范围和行高，进度上方 42 像素是按钮搜索区中心。
+    centers = [w.y*1080 for w in rows if .635 < w.x < .89]
+    centers.extend(w.y*1080-42 for w in rows if .26 < w.x < .56 and w.text.startswith('进度'))
+    first = min((y for y in centers if 342 <= y <= 780), default=None)
+    if first is None:
+        return False
+    band = [w for w in rows if abs(w.y-first/1080) < .072]
+    return any(item.state == TODO for item in _list_tasks(band, ()))
+
+
 def _footprint_total(frame, task):
     # 与地产数字一样直接识别单行。NPU 固定尺寸的文本检测会漏掉细体 0、20、100。
     crop = frame[776:855, 315:443, :3]
@@ -111,7 +123,8 @@ def read_roam(frame, task, hit):
         targets += roam_paging.scroll_targets()
     view = page(ROAM, targets, payload)
     # 可见行另外带上，不算进读数：供翻页核对（#169），也用来判断列表下方是否可能还有可领的行。
-    return roam_paging.RoamView(view.page, view.targets, payload, listing, _rows_all_read(rows, marks))
+    return roam_paging.RoamView(view.page, view.targets, payload, listing, _rows_all_read(rows, marks),
+                                not claims and _first_open(rows))
 
 
 def _full_receipt(before, after):

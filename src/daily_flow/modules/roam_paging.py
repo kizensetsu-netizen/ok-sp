@@ -1,14 +1,13 @@
 """城中漫游列表的覆盖判断与翻页决策（#169）。只看已读出的行，不取画面、不发送输入。
 
-翻页默认关闭：没有获准的漫游列表素材，能否滚动、滚动幅度和底部样子均未核实。
-输入层也没有接入 DOWN / UP，原生驱动会按不支持的动作拒绝。接入前的条件见 tasks/169-roam-list/TASK.md。"""
+可领任务排在最前，点一次可同时领取多行。日常只看首屏，翻页仅供离线测试。"""
 from dataclasses import dataclass
 
-from src.daily import DONE, TODO
+from src.daily import DONE, READY, TODO
 from src.daily_flow.daily_plan import TIERS
 from src.daily_flow.modules.reward_types import ROAM, Snapshot, Target
 
-# 内部开关，不是用户设置。素材核实并接好滚动输入后才能改为 True。
+# 原生输入未接入翻页。
 SCROLL_ENABLED = False
 
 FINISHED, ENDED, UNCONFIRMED = '已领完五档', '已查到末尾', '未确认剩余列表'
@@ -43,6 +42,24 @@ class RoamView(Snapshot):
     不参与画面相等比较（eq=False 沿用 Snapshot 的比较），因此别的行文字闪动不影响 #89、#106 的到账核验，也不影响点击前复读。"""
     listing: tuple = ()        # 同一帧的完整行
     all_read: bool = False     # 除顶部半行外，每条进度行都读成了完整的一行
+    first_open: bool = False   # 第一条完整进度行已读清为未完成
+
+
+def out_of_order(view):
+    """已见不可领的行，下面却还有领取按钮。领取后行会重排，本轮不能再靠排序推断末尾。"""
+    seen = False
+    for item in getattr(view, 'listing', ()):
+        if item.state in (TODO, DONE):
+            seen = True
+        elif seen and item.state == READY:
+            return True
+    return False
+
+
+def end_visible(view):
+    """未读清的首行不能用后面的「前往」代替，已领取的完整行可单独证明可领区结束。"""
+    return isinstance(view, RoamView) and not view.payload[1] and (
+        view.first_open or any(item.state == DONE for item in view.listing))
 
 
 def scroll_targets():

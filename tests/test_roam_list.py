@@ -350,14 +350,80 @@ class CoverageCauseTests(unittest.TestCase):
 class DefaultOffTests(RoamListCase):
     enabled = False
 
-    def test_hidden_claimable_row_is_reported_as_unconfirmed_and_never_scrolled(self):
-        world = self.world([*todos(3), ready('下方可领')], total=40, done=(40, 20))
+    def test_one_click_takes_both_rows_above_five_checked_gifts(self):
+        # 12 月 27 日：第三行「前往」移到首行，左侧五档始终打勾。
+        rows = [ready('任务甲', 30), ready('任务乙', 40), todo('任务丙'), todo('任务丁')]
+        rows[-1].state = DONE
+        world = self.world(rows, total=250, done=TIER_Y, sweep=2)
+        result = self.play(world)
+        self.assertEqual(world.sent, ['roam_entry', 'roam_claim', ESC])
+        self.assertEqual((world.clicks, world.total, world.rows[0].name), (['任务甲'], 320, '任务丙'))
+        self.assertEqual((result.status, result.verified_actions), (ModuleStatus.COMPLETED, 1))
+        self.assertIn('初始 250，足迹 320，已达 100 档，礼盒已领 5/5', result.note)
+        self.assertCoverage(result, paging.FINISHED)
+        self.assertFalse(self.journal.has_pending())
+
+    def test_first_bonus_alone_cannot_confirm_two_missing_rows(self):
+        world = self.world([ready('任务甲', 30), ready('任务乙', 40), todo('任务丙')],
+                           total=250, done=TIER_Y, sweep=2)
+        def stuck(w):
+            if w.clicks:
+                w.total = 280
+        world.on_read = stuck
+        result = self.play(world)
+        self.assertEqual(world.sent, ['roam_entry', 'roam_claim'])
+        self.assertEqual((result.status, result.verified_actions), (ModuleStatus.UNCERTAIN, 0))
+        self.assertIn('足迹差额 +30，消失 2 行合计 +70', result.note)
+        self.assertTrue(self.journal.has_pending())
+
+    def test_no_claim_above_open_rows_needs_no_scroll(self):
+        world = self.world(todos(5), total=40, done=(40, 20))
         result = self.play(world)
         self.assertEqual(world.sent, ['roam_entry', ESC])
         self.assertEqual(result.status, ModuleStatus.PARTIAL)
-        self.assertCoverage(result, paging.UNCONFIRMED)
-        self.assertIn('还差 60 足迹，可见区域没有可领取的项目，未确认剩余列表', result.note)
+        self.assertCoverage(result, paging.ENDED)
+        self.assertIn('还差 60 足迹，可见区域没有可领取的项目，已查到末尾', result.note)
         self.assertNotIn('翻页', result.note)
+
+    def test_first_complete_row_or_checked_row_is_enough(self):
+        for unread, checked, expected in (
+                ({'任务01'}, False, paging.UNCONFIRMED),
+                ({'任务02'}, False, paging.ENDED),
+                ({'任务01'}, True, paging.ENDED),
+                ({'任务01', '任务02', '任务03'}, False, paging.UNCONFIRMED)):
+            with self.subTest(unread=unread, checked=checked):
+                world = self.world(todos(3), total=40, done=(40, 20))
+                world.unread = unread
+                if checked:
+                    world.rows[-1].state = DONE
+                self.assertCoverage(self.play(world), expected)
+                self.assertEqual(world.sent, ['roam_entry', ESC])
+
+    def test_half_rows_do_not_prove_the_end(self):
+        # 顶部半行缺名称或只剩进度。只看中间第一条完整行。
+        for offset in (40, 75):
+            for unread, expected in ((set(), paging.ENDED), ({'任务02'}, paging.UNCONFIRMED)):
+                with self.subTest(offset=offset, unread=unread):
+                    world = self.world(todos(4), offset=offset, total=40, done=(40, 20))
+                    world.unread = unread
+                    self.assertCoverage(self.play(world), expected)
+                    self.assertEqual(world.sent, ['roam_entry', ESC])
+
+    def test_missing_first_progress_does_not_promote_the_second_row(self):
+        world = self.world(todos(3), total=40, done=(40, 20))
+        words = list(world.words())
+        world.words = lambda: [w for w in words if w[2] != FIRST+42]
+        self.assertCoverage(self.play(world), paging.UNCONFIRMED)
+        self.assertEqual(world.sent, ['roam_entry', ESC])
+
+    def test_claim_below_open_row_invalidates_order_even_after_reordering(self):
+        for total, done, gifts in ((0, (), ['footprint_claim', CLOSE]), (250, TIER_Y, [])):
+            with self.subTest(total=total):
+                world = self.world([todo('任务甲'), ready('任务乙'), todo('任务丙')], total=total, done=done)
+                result = self.play(world)
+                self.assertEqual(world.sent, ['roam_entry', 'roam_claim', *gifts, ESC])
+                self.assertCoverage(result, paging.UNCONFIRMED)
+                self.assertFalse(self.journal.has_pending())
 
     def test_reader_delivers_no_rows_or_scroll_targets(self):
         world = self.world(todos(5), total=40, done=(40, 20), start='roam')
@@ -385,12 +451,12 @@ class DefaultOffTests(RoamListCase):
         self.assertIn('列表下方的任务也一起领了（足迹多 40）', result.note)
         self.assertFalse(self.journal.has_pending())
 
-    def test_claims_then_gap_is_unconfirmed(self):
+    def test_claims_then_open_row_confirms_the_end_with_a_gap(self):
         world = self.world([ready('可领', 20), *todos(3)], total=0)
         result = self.play(world)
         self.assertEqual(world.sent, ['roam_entry', 'roam_claim', 'footprint_claim', CLOSE, ESC])
         self.assertEqual((result.status, result.verified_actions), (ModuleStatus.PARTIAL, 2))
-        self.assertCoverage(result, paging.UNCONFIRMED)
+        self.assertCoverage(result, paging.ENDED)
 
     def headline(self, *results):
         report = DailyReport.create()
@@ -471,7 +537,10 @@ class DefaultOffTests(RoamListCase):
         self.assertEqual([i for i, digest in enumerate(golden) if self.random_run(i) != digest], [])
 
     def test_daily_report_shows_coverage_in_every_view(self):
-        for world, expected in ((self.world(todos(4), total=0, start='roam'), paging.UNCONFIRMED),
+        unread = self.world(todos(4), total=0, start='roam')
+        unread.unread.add('任务01')
+        for world, expected in ((unread, paging.UNCONFIRMED),
+                                (self.world(todos(4), total=0, start='roam'), paging.ENDED),
                                 (self.world(todos(3), total=100, done=TIER_Y), paging.FINISHED)):
             with self.subTest(expected):
                 report = DailyReport.create()
@@ -485,6 +554,8 @@ class DefaultOffTests(RoamListCase):
                 if expected == paging.UNCONFIRMED:      # 首行说明缺口和下一步，不写成故障
                     self.assertEqual(view.headline, '一键日常 · 城中漫游/足迹｜部分完成：还差 100 足迹，可见区域没有可领取的项目，'
                                      '未确认剩余列表｜建议：在游戏内打开城中漫游，手动下翻查看是否还有可领任务')
+                elif expected == paging.ENDED:
+                    self.assertIn('已查到末尾｜建议：需要时手动完成任务补足足迹', view.headline)
                 else:
                     self.assertIn('已核验 0 项', view.headline)
 

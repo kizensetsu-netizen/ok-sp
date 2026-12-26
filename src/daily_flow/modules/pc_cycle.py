@@ -419,12 +419,15 @@ def run_pc(module, current, task, gateway, counts, stable, send, check, *, keep_
             raise FlowError('未确认邮件按钮状态')
     elif current.page == ROAM:
         submitted = set()
+        order_conflict = False
         start = current.payload[0]
         attempt, limited = 0, ''
         module._roam_paged = False
         paging = roam_paging.Paging(from_top=opened_here, clock=gateway.clock) if roam_paging.SCROLL_ENABLED else None
         while True:
             total, rows, gifts, done = current.payload[:4]
+            if paging is None and rows:
+                order_conflict |= roam_paging.out_of_order(current)
             plan = plan_roam(total, rows, gifts, done, pending=gateway.journal.has_pending())
             progress = f'足迹 {total}，距 100 档还差 {plan.deficit}' if plan.deficit else f'足迹 {total}，已达 100 档'
             task.info_set('漫游复核', f'{progress}，可领任务 {len(rows)}，可领礼盒 {len(gifts)}，已领 {len(done)}/5')
@@ -477,7 +480,8 @@ def run_pc(module, current, task, gateway, counts, stable, send, check, *, keep_
             extra = current.payload[0] - total - sum(v for _, v in rows)
             if rows and extra > 0:
                 notes.append(f'列表下方的任务也一起领了（足迹多 {extra}）')
-        covered = roam_paging.coverage(total, done, ended=paging is not None and paging.ended)
+        ended = paging.ended if paging is not None else roam_paging.end_visible(current)
+        covered = roam_paging.UNCONFIRMED if order_conflict else roam_paging.coverage(total, done, ended=ended)
         tail = '' if limited else '，' + covered  # 已知还有可领项时不谈列表覆盖
         if total < 100 and not identity:
             partial = True
