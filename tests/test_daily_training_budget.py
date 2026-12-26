@@ -8,6 +8,7 @@ from unittest.mock import Mock, patch
 
 from src.daily_flow.actions import acquire_window_lease
 from src.daily_flow import consumption_plan as cp
+from src.daily_flow import reward_budget
 from src.daily_flow.contracts import ModuleStatus
 from src.daily_flow.journal import NoPendingJournal
 
@@ -252,6 +253,63 @@ class DailyPlanExecutorTests(TestCase):
         self.task._daily_simple_confirmed = True
         # 合规约束：官方「允许消耗精力领奖」仍是所有历练路径（含新清单）的必需授权。
         self.task.config[tr.ALLOW] = True
+
+    def test_count_refill_through_daily_entry(self):
+        for rate, budget, balance, limit, shared, expected in (
+                (cp.SINGLE, 90, 30, 1, 30, 0),
+                (cp.SINGLE, 90, 30, 1, None, 1),
+                (cp.SINGLE, 90, 30, 0, None, 0),
+                (cp.DOUBLE, 180, 0, 3, None, 3),
+                (cp.DOUBLE, 180, 0, 1, None, 1),
+                (cp.RATE_AUTO, 90, 60, 3, 89, 0),
+                (cp.RATE_AUTO, 90, 60, 3, 90, 1),
+                (cp.RATE_AUTO, 90, 0, 3, None, 2)):
+            entries = ((tr.EXERCISE, budget),)
+            self.task.config.update({cp.TRAIN_MODE_KEY: cp.MODE_COUNT, cp.RATE_KEY: rate,
+                                     cp.TRAIN_COUNT_PLAN_KEY: cp.training_count_to_config(entries),
+                                     tr.energy_refill.LIMIT: limit, reward_budget.ENABLED: shared is not None,
+                                     reward_budget.ENERGY_LIMIT: shared or 0})
+            self.task.shared_budget = reward_budget.SharedBudget.start(self.task.config)
+            game = PlanGame(balance)
+            session = SimpleNamespace(sample=lambda: tr.Scene('list', energy=game.balance),
+                                      guard=lambda: None, turn_probe=None, measure_turn=None)
+
+            def refill(*args):
+                game.balance += args[-2] * tr.energy_refill.GAIN
+
+            with self.subTest(rate=rate, limit=limit, shared=shared), acquire_window_lease() as lease, \
+                    patch.object(tr, 'open_session', return_value=session), \
+                    patch.object(daily_training.training_nav, 'prepare'), \
+                    patch.object(tr.energy_refill, 'refill', side_effect=refill) as use, \
+                    patch.object(tr, 'execute', side_effect=game.execute) as fight, \
+                    patch.object(self.task, 'in_world', return_value=True):
+                result = daily_training.DailyTrainingCount(rate, entries).run(self.task, lease, self.gateway)
+                self.assertEqual([c.args[-2] for c in use.call_args_list], [expected] if expected else [])
+                self.assertGreater(result.verified_actions, 0, result.note)
+                if rate == cp.RATE_AUTO and shared == 90:
+                    self.assertEqual(game.fees, [60, 30])
+                    self.assertEqual(fight.call_args.kwargs['remaining_authorization'], 30)
+
+    def test_target_all_and_unread_balance_at_training_entry(self):
+        targets = (tr.EXERCISE,)
+        self.task.config.update({tr.RATE: tr.SINGLE, tr.RUNS: 3, tr.BUDGET: 90, tr.energy_refill.LIMIT: 3,
+                                 tr.TARGET: '日常筹备', '日常筹备': tr.EXERCISE,
+                                 cp.TRAIN_COUNT_PLAN_KEY: cp.training_count_to_config(((tr.EXERCISE, 90),)),
+                                 cp.TRAIN_ALL_PLAN_KEY: cp.training_all_to_config(targets)})
+        for mode, balance, options, expected in (
+                (cp.MODE_LEGACY, 30, dict(chosen=lambda: tr.EXERCISE), 1),
+                (cp.MODE_LEGACY, 30, dict(direct_only=True), 1),
+                (cp.MODE_ALL, 30, dict(direct_only=True, auto_rate=True, all_plan_targets=targets), 3),
+                (cp.MODE_COUNT, None, dict(direct_only=True, charge_limits=(30, 30, 30)), 0)):
+            self.task.config[cp.TRAIN_MODE_KEY] = mode
+            session = SimpleNamespace(sample=lambda: tr.Scene('list', energy=balance),
+                                      guard=lambda: None, turn_probe=None, measure_turn=None)
+            with self.subTest(mode=mode, options=options), patch.object(tr, 'open_session', return_value=session), \
+                    patch.object(tr.energy_refill, 'monotonic', side_effect=range(10)), \
+                    patch.object(tr.energy_refill, 'refill') as use, patch.object(tr, 'run_rounds') as rounds:
+                tr.run_training(self.task, self.native, Mock(), self.gateway.journal, potions=[], **options)
+                rounds.assert_called_once()
+                self.assertEqual([c.args[-2] for c in use.call_args_list], [expected] if expected else [])
 
     def play(self, game=None, *, entries=None, targets=None, balance=150, outcomes=None, rate=cp.SINGLE,
              skip_target=None, back_page=None, on_back=None):

@@ -21,6 +21,29 @@ class RefillTest(unittest.TestCase):
                                ((70, 60, 2, 0, 5), 1)):
             self.assertEqual(er.bottles(*args), expected, args)
 
+    def test_bottles_follow_cost_order_and_stop_at_full(self):
+        for balance, costs, reserve, limit, expected in (
+                (30, (60, 30), 0, 3, 1),
+                (0, (60, 30), 0, 3, 2),
+                (30, (60, 30), 90, 1, 0),
+                (30, (60, 30), 60, 1, 0),  # 不能跳过付不起的首场去打单倍
+                (30, (30, 60), 60, 1, 1),
+                (120, (60,) * 5, 0, 3, 2),
+                (121, (60,) * 5, 0, 3, 1)):
+            with self.subTest(balance=balance, costs=costs, reserve=reserve):
+                self.assertEqual(er.bottles_for_costs(balance, costs, reserve, limit), expected)
+
+    def test_count_refill_obeys_runs_budget_and_reserves(self):
+        task = SimpleNamespace(config={er.LIMIT: 3}, sleep=Mock(), info_set=Mock())
+        for runs, budget, reserve, shared_reserve, expected in (
+                (1, 90, 0, 0, 0), (2, 89, 0, 0, 0), (2, 90, 0, 0, 1),
+                (2, 90, 60, 0, 2), (2, 90, 0, 90, 0)):
+            policy = SimpleNamespace(cost=60, runs=runs, budget=budget, reserve=reserve)
+            with self.subTest(policy=policy, shared=shared_reserve), patch.object(er, 'refill') as use:
+                er.before_training(task, Mock(), Mock(), lambda: SimpleNamespace(page='list', energy=60),
+                                   Mock(), policy, costs=(60, 30), shared_reserve=shared_reserve)
+                self.assertEqual(use.call_args.args[-2] if use.called else 0, expected)
+
     def run_refill(self, views, close=True):
         views = iter(views)
         last = [None]

@@ -1757,10 +1757,10 @@ def run_training(task, native, lease, journal, prepare=None, *, target=EXERCISE,
     if all_plan_targets is None and original_allow:
         refill_policy = policy
         if shared is not None:
-            # 不为共享额度以外的场次用药。
-            runs = 0 if shared.pending or shared.journal_locked else min(policy.runs, shared.remaining // policy.cost)
-            refill_policy = replace(policy, runs=runs)
-        if refill_policy.runs:
+            # 自动倍率末场可能只扣 30，按剩余点数限制补药，不能按最高单价折算场数。
+            budget = 0 if shared.pending or shared.journal_locked else min(policy.budget, shared.remaining)
+            refill_policy = replace(policy, budget=budget)
+        if refill_policy.budget >= (charges[0] if charges else policy.cost):
             kwargs = {'costs': charges} if charges is not None else {}
             energy_refill.before_training(task, native, journal, session.sample, session.guard, refill_policy, potions,
                                           shared_reserve=shared.reserve if shared is not None else 0, **kwargs)
@@ -1824,7 +1824,10 @@ def run_rounds(policy, task, native, lease, journal, sample, guard, *,
                 receipt.later_rounds.append(current)
             played.append(current)
             on_entry = (lambda balance, confirmed, paid=index: show_effective(balance, confirmed, paid)) if policy.reserve else None
-            remaining = policy.budget-index*policy.cost if policy.allows(index) else 0
+            if charge_limits is not None:
+                remaining = policy.budget - sum(charge_limits[:index])
+            else:
+                remaining = policy.budget-index*policy.cost if policy.allows(index) else 0
             try:
                 force_single = single_only or (single_last and index == policy.runs - 1)
                 message = execute(task, native, lease, journal, sample, guard, target=target, receipt=current,
