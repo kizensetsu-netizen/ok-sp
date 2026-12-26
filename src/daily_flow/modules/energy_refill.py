@@ -60,15 +60,21 @@ PLUS = {'prep': (1682, 61), 'scroll': (1682, 61), 'list': (1682, 61), 'difficult
 
 
 def bottles(balance, cost, runs, reserve, limit):
-    """最少用几瓶能打到 runs 场；到不了就取能多打出场次的最少瓶数，多打不出一场就不用。"""
-    def fights(n):
-        return min(runs, max(0, balance+n*GAIN-reserve) // cost)
+    return bottles_for_costs(balance, (cost,) * runs, reserve, limit)
+
+
+def bottles_for_costs(balance, costs, reserve, limit):
+    """按顺序尽量多打，返回打完这些场次所需的最少瓶数。"""
+    needed = reserve
     best = 0
-    for n in range(1, limit+1):
-        if balance+n*GAIN > FULL:
+    for cost in costs:
+        needed += cost
+        if needed <= balance:
+            continue
+        count = (needed - balance + GAIN - 1) // GAIN
+        if count > limit or balance + count * GAIN > FULL:
             break
-        if fights(n) > fights(best):
-            best = n
+        best = count
     return best
 
 
@@ -96,7 +102,14 @@ def before_training(task, native, journal, sample, guard, policy, used=None, cos
         if count and shared_reserve > policy.reserve:
             count = bottles(view.energy, policy.cost, runs, shared_reserve, count)
     else:
-        runs = len(costs)
+        budget = policy.budget
+        runs = 0
+        for cost in costs[:policy.runs]:
+            if cost > budget:
+                break
+            budget -= cost
+            runs += 1
+        costs = costs[:runs]
         count = bottles_for_costs(view.energy, costs, policy.reserve, limit)
         if count and shared_reserve > policy.reserve:
             count = bottles_for_costs(view.energy, costs, shared_reserve, count)

@@ -1,8 +1,10 @@
 """只解析源码，不导入游戏、Qt 或 OK。依赖边界见 docs/architecture.md。"""
 import ast
+import builtins
 from collections import deque
 from importlib.util import resolve_name
 from pathlib import Path
+import symtable
 import unittest
 
 
@@ -122,6 +124,18 @@ def dependency_errors(graph, legacy=()):
 
 
 class ArchitectureTests(unittest.TestCase):
+    def test_global_names_are_defined(self):
+        for path in (ROOT / 'src').rglob('*.py'):
+            module = symtable.symtable(path.read_text(encoding='utf-8-sig'), str(path), 'exec')
+            defined = set(vars(builtins)) | {'__file__'}
+            defined.update(s.get_name() for s in module.get_symbols() if s.is_local() or s.is_imported())
+            scopes = [module]
+            for scope in scopes:
+                scopes.extend(scope.get_children())
+                used = {s.get_name() for s in scope.get_symbols() if s.is_global() and s.is_referenced()}
+                if missing := used - defined:
+                    self.fail(f'{path.relative_to(ROOT)}:{scope.get_lineno()} {scope.get_name()} 未定义 {sorted(missing)}')
+
     def test_dependency_direction(self):
         graph = dict(module_edges(path.relative_to(ROOT), path.read_bytes())
                      for path in sorted((ROOT / 'src').rglob('*.py')))
