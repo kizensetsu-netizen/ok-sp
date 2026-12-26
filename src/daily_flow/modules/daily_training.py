@@ -1,6 +1,6 @@
 """用当前日常的窗口租约、超时和待核记录执行所选历练。"""
 from dataclasses import dataclass, field
-from src.daily_flow import battle_mode
+from src.daily_flow import battle_mode, reward_budget
 from src.daily_flow.actions import check_task_runtime
 from src.daily_flow.contracts import EvidenceLevel, ModuleResult, ModuleStatus
 from src.daily_flow.frame_gate import FrameGate
@@ -192,7 +192,8 @@ class DailyTrainingAll:
         gateway.journal.assert_clear()
         plan = consumption.training_plan(task.config)
         if (not plan.ok or task.config.get(consumption.TRAIN_MODE_KEY) != consumption.MODE_ALL
-                or not self.targets or not training_run.authorized(task)):
+                or self.targets != consumption.training_all_targets_from_config(task.config)
+                or not training_run.authorized(task)):
             return result(ModuleStatus.NOT_AUTHORIZED, '历练全部消耗清单或精力授权未确认')
         if any(r.submitted for receipt in self.receipts for r in [receipt, *receipt.later_rounds]) or gateway.expired():
             return result(ModuleStatus.FAILED, '本轮已提交或已超时，停止历练')
@@ -294,7 +295,9 @@ class DailyTrainingAll:
                 previous_remaining = None
                 if last.charged is not None and last.energy_before is not None:
                     remaining = last.energy_before - last.charged
-                    previous_remaining = remaining
+                    reserve = training_run.RunPolicy.read(task, daily=True).reserve
+                    previous_remaining = training_run.available_energy(
+                        remaining, reserve, reward_budget.shared_resource(task, 'energy'))
                     task.info_set('历练余额', f'{target} 本组末场领奖前 {last.energy_before}，'
                                              f'本场核验扣费 {last.charged}，剩余 {remaining} 精力')
                     if remaining < 30:
@@ -347,7 +350,8 @@ class DailyTrainingCount:
         gateway.journal.assert_clear()
         plan = consumption.training_plan(task.config)
         if (not plan.ok or task.config.get(consumption.TRAIN_MODE_KEY) != consumption.MODE_COUNT
-                or not self.entries or self.rate != task.config.get(consumption.RATE_KEY, consumption.RATE_AUTO)
+                or self.entries != consumption.training_count_entries_from_config(task.config)
+                or self.rate != task.config.get(consumption.RATE_KEY, consumption.RATE_AUTO)
                 or not training_run.authorized(task)):
             return result(ModuleStatus.NOT_AUTHORIZED, '历练次数消耗清单或精力授权未确认')
         if any(r.submitted for receipt in self.receipts for r in [receipt, *receipt.later_rounds]) or gateway.expired():
@@ -397,9 +401,11 @@ class DailyTrainingCount:
                 messages.append(f'第 {index + 1} 个副本 · {target} ({completed}/{len(charges)} 场): {message}')
                 if not _back_in_world(task, native, lease, gateway):
                     return result(ModuleStatus.NOT_RETURNED, '已核对结算，未确认回到大世界')
-                if completed < len(charges):
+                spent = sum(r.charged for r in rounds if r.verified)
+                if completed < len(charges) or spent < budget:
                     return result(ModuleStatus.PARTIAL,
-                                  f'{target} 计划 {len(charges)} 场，已核验 {completed} 场；{message}', True)
+                                  f'{target} 计划 {len(charges)} 场，已核验 {completed} 场，'
+                                  f'消耗 {spent}/{budget} 精力；{message}', True)
             return result(ModuleStatus.COMPLETED, '\n'.join(messages), True)
         except RuntimeError as error:
             task.info_set('历练停止', f'{type(error).__name__}: {error}')
