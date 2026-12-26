@@ -535,6 +535,8 @@ class LiveInput(PynputInteraction):
         tol = self._cursor_tol()
         for attempt in range(max_attempts):
             self.point = None
+            if attempt and guard is not None:
+                guard()  # 光标被移开后先检查接管，再决定能不能挪回去
             self._wait_keys_clear(guard)
             self._target_screen(client)
             self.move(*client)

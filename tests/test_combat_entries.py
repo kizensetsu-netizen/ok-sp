@@ -52,7 +52,7 @@ CALLS = {'src/tasks/CombatTask.py': (['self', *COMMON], {}),
              'wait_reason': 'wait_for_clock', 'resume_wait': '12', 'watch': 'training_combat_nav.recorder(task)'}),
          'src/daily_flow/modules/hotel.py': (['task', *COMMON], {
              'allow_manual_skills': 'False', 'player': 'hotel_fight.RoomPlayer(boss, task)'}),
-         'src/tasks/AssistTask.py': (['self', *COMMON], {**STREET, 'person': 'player'}),
+         'src/tasks/AssistTask.py': (['self', *COMMON], {**STREET, 'person': 'player', 'on_mode': 'self.on_combat_mode'}),
          'src/daily_flow/modules/bounty.py': (MEMBERS, STREET),
          'src/daily_flow/modules/street_hunt.py': (MEMBERS, {**STREET, 'person': 'self.person'})}
 
@@ -74,7 +74,7 @@ def checked_call(path):
 
 def call_options(path, task, person):
     options = checked_call(path)
-    names = {'player': person, 'self.person': person}
+    names = {'player': person, 'self.person': person, 'self.on_combat_mode': lambda simple, timed: None}
     if 'FIGHT_LOST' in options.values():
         names['FIGHT_LOST'] = importlib.import_module(path[:-3].replace('/', '.')).FIGHT_LOST
     if 'player' in options:

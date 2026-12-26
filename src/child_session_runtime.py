@@ -961,7 +961,7 @@ class ChildSessionAdapter:
             self._drivers.append(driver)
         return driver
 
-    def foreground_input(self):
+    def foreground_input(self, *, no_steal_focus=False):
         return self._new(False)
 
     def estate_input(self):
@@ -1717,7 +1717,7 @@ class _Disconnected:
             raise TaskDisabledException()
         return True
 
-    def foreground_input(self):
+    def foreground_input(self, *, no_steal_focus=False):
         raise refused('截图和输入没有连接，未发送输入。' + RECONNECT)
 
     estate_input = foreground_input

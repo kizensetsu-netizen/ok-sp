@@ -7,12 +7,13 @@ from ok import TriggerTask
 from ok.ui.qt.kit import icon
 
 from src import task_settings
-from src.daily_flow import mode_prompt
+from src.daily_flow import battle_mode, mode_prompt
 from src.daily_flow.actions import LeaseBusy, acquire_window_lease, check_task_runtime
-from src.daily_flow.journal import ActionJournal
-from src.daily_flow.modules import combat, map_travel, qte, story
+from src.daily_flow.journal import ActionJournal, PendingOperationError
+from src.daily_flow.modules import combat, fight_icon, map_travel, qte, story
 from src.daily_flow.player_input import PlayerInput, f10_down, last_input_tick, player_idle
 from src.daily_flow.window_retry import INTERRUPTIONS, RetryExhausted, WindowTemporarilyBlocked
+from src.start_queue import onetime_active
 from src.tasks.AxisTask import AxisAssist
 from src.tasks.BaseSPTask import BaseSPTask
 from src.tasks.CombatTask import CombatTask
@@ -20,6 +21,7 @@ from src.tasks.StoryTask import NUDGE, StoryTask
 
 QUIET = 1.         # 玩家松手多少秒后才接手
 BG_INPUT = '优先后台输入（PostMessage，实验）'
+AUTO_SIMPLE = '没开简化模式时自动打开'
 FIGHT_LOST = 8.    # 战斗画面消失多少秒算打完；大招演出实测约 6 秒，太短会重复接手并多按一次锁敌
 STORY_LOST = 2.    # 剧情按钮消失多少秒就松手，让自动战斗能接手；这时还不算剧情结束
 FOLLOW = 1.        # 传送点完一下后，再盯多少秒看有没有下一个按钮
@@ -143,24 +145,31 @@ class AxisTask(AxisAssist, FightAssist, CombatTask):
 
 
 class CombatAssist(FightAssist, CombatTask):
+    _pending_mode = None  # 没看到简化模式的那一场所绑定的窗口
+    _opening = _mode_failed = False
+    _simple_at = None
+    _fight_until = 0.
+
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self.icon = icon('scan')
         self.name = '自动战斗（常驻）'
         self.description = '开着时，看到战斗就自动打，打完继续等。你持续操作（按住、连按或转视角）就让开，误碰一两下不停；松手约一秒后接着打。'
         self.instructions = ('副本、剧情和街头揭发后的战斗都认；观察路人和按「揭发」仍由你来。'
-                             '边打边看有没有开简化模式，没开会提醒，不停手。长按 F10 停止。'
+                             '没看到简化模式会提醒，默认打完回到大世界后去设置里打开。长按 F10 停止。'
                              '开启「优先后台输入（PostMessage，实验）」后可在游戏失焦时后台出招。')
         self.default_config[BG_INPUT] = False
+        self.default_config[AUTO_SIMPLE] = True
         self.trigger_interval = .3
         self.arrange_settings()
 
     def arrange_settings(self):
         task_settings.arrange(
             self, [combat.ATTACK, combat.OPTIONAL['parry'], combat.OPTIONAL['dodge']],
-            [BG_INPUT, combat.FINISH, combat.LOCK_ONCE, combat.SINGLE, '大招 Q', '技能 E', '总超时（秒）'],
+            [AUTO_SIMPLE, BG_INPUT, combat.FINISH, combat.LOCK_ONCE, combat.SINGLE, '大招 Q', '技能 E', '总超时（秒）'],
             descriptions={
                 **combat.DESCRIPTIONS,
+                AUTO_SIMPLE: '打完这场去设置里切，不在战斗中切',
                 BG_INPUT: '实验功能，默认关闭。普攻/化解/闪避走后台消息，不抢鼠标焦点。',
             },
             tips=combat.TIPS)
@@ -168,15 +177,64 @@ class CombatAssist(FightAssist, CombatTask):
     def wants_background(self):
         return bool(getattr(self, 'config', {}).get(BG_INPUT, False))
 
-    def seen(self, frame):
+    def disable(self):
+        self._pending_mode = None
+        super().disable()
+
+    def on_combat_mode(self, simple, timed):
+        # 后来又看清了「简化模式」就撤销。对决强敌本来就不显示，已核实设置后不再为它打开。
+        self._pending_mode = None
+        if simple or self._mode_failed or not self.config[AUTO_SIMPLE]:
+            return
+        if self._simple_at is None or (timed is False and monotonic() > self._simple_at + 600):
+            self._pending_mode = self._fight_window
+
+    def _battle_page(self, frame):
         from types import SimpleNamespace
-        if not self.wants_background() and mode_prompt.cancel_button(frame, self):
-            return True
         only = SimpleNamespace(config={combat.SINGLE: self.config.get(combat.SINGLE)})
         hit = combat.frame_hit(frame, self.executor.feature_set)
-        return combat.Player(untimed=True).step(frame, only, hit)['page'] == 'combat'
+        player = combat.Player(untimed=True)
+        page = player.step(frame, only, hit)['page']
+        if page == 'unknown' and player.clock:
+            page = 'partial'
+        if page in ('combat', 'partial', 'cinematic'):
+            self._fight_until = monotonic() + FIGHT_LOST
+        return page
+
+    @staticmethod
+    def _obstructed(frame):
+        return (mode_prompt.dialog_buttons(frame) or map_travel.panel_open(frame) or map_travel.confirm_button(frame)
+                or qte.find(frame) or story.skip_button(frame)[0] >= story.SKIP_SCORE
+                or story.option_key(frame)[0] >= story.OPTION_SCORE)
+
+    def _free_world(self, frame):
+        if fight_icon.visible(frame):
+            self._fight_until = monotonic() + FIGHT_LOST
+            return False
+        return monotonic() >= self._fight_until and self.in_world(frame) and not self._obstructed(frame)
+
+    def seen(self, frame):
+        if not self.wants_background() and mode_prompt.cancel_button(frame, self):
+            page = 'prompt'
+        else:
+            page = self._battle_page(frame)
+        if self._pending_mode is not None and not self.config[AUTO_SIMPLE]:
+            self._pending_mode = None
+        opening = (self._pending_mode is not None and page == 'unknown' and not onetime_active(self.executor)
+                   and self.on_foreground() and player_idle() >= self.quiet + 1 and self._free_world(frame))
+        if opening != self._opening:
+            self._hits = 0  # 大世界和战斗各看到一次不能算连续两次
+            self._opening = opening
+        return opening or page in ('combat', 'prompt')
+
+    def acquire_input(self):
+        if self._opening:  # 后台只出招，等游戏回到前台才进设置
+            return self.executor.interaction.foreground_input(no_steal_focus=True)
+        return super().acquire_input()
 
     def engage(self, native, lease):
+        if self._opening:
+            return self._open_simple(native, lease)
         if mode_prompt.cancel_button(self.picture(), self):     # 没在战斗时弹出来的：取新画面时会关掉它，接着等
             self.next_frame()
             return
@@ -184,11 +242,58 @@ class CombatAssist(FightAssist, CombatTask):
         journal.assert_clear()
         self.info_set('状态', '看到战斗，接手')
         bg = bool(getattr(native, 'is_background', False))
+        self._fight_window = native.identity
         with PlayerInput() as raw_player:
             player = _ForegroundPlayer(raw_player, self.on_foreground) if bg else raw_player
-            result = combat.run_combat(self, native, lease, journal, lost_after=FIGHT_LOST, untimed=True,
-                                       person=player)
+            try:
+                result = combat.run_combat(self, native, lease, journal, lost_after=FIGHT_LOST, untimed=True,
+                                           person=player, on_mode=self.on_combat_mode)
+            except RuntimeError:
+                # 玩家接管时战斗可能还没结束，仍要等过大招演出。
+                self._fight_until = monotonic() + FIGHT_LOST
+                raise
+        self._fight_until = 0.
         return '战斗结束，继续等下一场' if result.startswith('战斗画面消失') else result
+
+    def _open_simple(self, native, lease):
+        window, self._pending_mode = self._pending_mode, None
+        if native.identity != window or not self.on_foreground() or not self.config[AUTO_SIMPLE]:
+            return
+        journal = ActionJournal()
+        journal.assert_clear()
+        with PlayerInput() as player:
+            if native.busy or player_idle() < self.quiet + 1:
+                self._pending_mode = window
+                return
+
+            def check(frame=None):
+                if onetime_active(self.executor) or (frame is not None and self._obstructed(frame)):
+                    raise _Changed
+                if player.any_input or not self.config[AUTO_SIMPLE]:
+                    raise RuntimeError('检测到手动操作键盘或鼠标')
+
+            def ready(frame):
+                return self._battle_page(frame) == 'unknown' and self._free_world(frame)
+
+            try:
+                if not battle_mode.available():
+                    raise RuntimeError('操作模式未确认，不继续执行')
+                result = battle_mode.ensure_simple(self, native, lease, journal, from_world=ready, check=check)
+            except battle_mode.WorldChanged:
+                self._pending_mode = window  # 还没发出输入，留给下一轮重新认
+                return
+            except _Changed:
+                return
+            except RuntimeError as error:
+                if (isinstance(error, (PendingOperationError, WindowTemporarilyBlocked))
+                        or '释放' in str(error) or 'F10' in str(error) or any(w in str(error) for w in YIELD)):
+                    raise
+                self._mode_failed = True
+                return '没能自己打开简化模式，请到战斗设置里打开'
+        if result == '已是简化模式':
+            self._simple_at = monotonic()
+            return result
+        return '已在设置里打开简化模式，下一场生效'
 
 
 class _ForegroundPlayer:

@@ -57,8 +57,10 @@ class 地产前台键鼠(只读):
             self.hwnd_window = getattr(capture, 'hwnd_window', self.hwnd_window)
         return driver(capture, refresh=initial)
 
-    def foreground_input(self):
+    def foreground_input(self, *, no_steal_focus=False):
         from src.estate_live import LiveInput
+        if no_steal_focus:
+            return self._new_input(lambda capture, refresh: LiveInput(capture, refresh=refresh, no_steal_focus=True))
         return self._new_input(LiveInput)
 
     def background_input(self):

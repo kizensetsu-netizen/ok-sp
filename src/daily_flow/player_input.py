@@ -66,6 +66,7 @@ class PlayerInput:
 
     def __init__(self):
         self._touched = False
+        self.any_input = False  # 设置页连一次轻触也要让开，战斗仍按持续操作判断
         self.clicked = False
         self.held = {}
         self.taps = deque(maxlen=self.TAPS)
@@ -79,11 +80,13 @@ class PlayerInput:
         if not item.header.device:
             return
         if item.header.type == 1:
+            self.any_input = True
             key = item.data.keyboard
             if key.key not in self.IGNORED:
                 self._press(('key', key.key), not key.flags & 1, now)
         elif item.header.type == 0:
             mouse = item.data.mouse
+            self.any_input |= bool(mouse.buttons or mouse.x or mouse.y)
             for button in self.BUTTONS:
                 if mouse.buttons & button:
                     self._press(('mouse', button), True, now)

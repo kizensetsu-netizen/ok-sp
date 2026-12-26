@@ -20,7 +20,7 @@ class _Changed(Exception):
     """按下前画面已经变了，这一下不点。"""
 
 
-def _buttons(frame):
+def dialog_buttons(frame):
     """两个按钮的底色都对。直接看原始画面，不缩放。
 
     实测：黑底最亮 26，光标停在上面时变成约 41；金底上有一道光来回走，最暗时 172。"""
@@ -33,7 +33,7 @@ def _buttons(frame):
 
 def cancel_button(frame, task):
     """弹窗开着时「取消」的位置。标题、正文、两个按钮的字有一样没读对就是 None。"""
-    if frame is None or not supported_size(frame.shape[:2][::-1]) or not _buttons(frame):
+    if frame is None or not supported_size(frame.shape[:2][::-1]) or not dialog_buttons(frame):
         return None
     frame = normalize_frame(frame)
     if [text for text, _ in read(frame, task, TITLE_AREA)] != [TITLE]:

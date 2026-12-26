@@ -938,13 +938,14 @@ class AttackHold:
 
 def run_combat(task, native, lease, journal, *, player=None, allow_manual_skills=True,
                lost_after=None, untimed=False, person=None, choose_attack=None, watch=None,
-               wait_reason=None, resume_wait=6):
+               wait_reason=None, resume_wait=6, on_mode=None):
     """只打眼前这一场，不操作战后页面。player：玩法自己的 Player 子类实例，不传就是普通的单场战斗。
 
     untimed 也接无倒计时战斗。开战前等 45 秒，开战后等 resume_wait 秒；lost_after 同时指定两段时长。
     开战后画面不明时，wait_reason(hit) 返回等候理由就从当前帧重新计时，仍不出招。
     只有轮到普攻时才调用 choose_attack(frame, state, now)，返回 Attack 或 None（停手）。
-    watch(state, now) 每张画面认完后调用，只供记录，不影响出招。"""
+    watch(state, now) 每张画面认完后调用，只供记录，不影响出招。
+    on_mode(simple, timed) 只在简化模式判断有变化时通知。"""
     from time import monotonic
     from src.daily_flow.key_runtime import check_key_runtime
     from src.daily_flow.frame_gate import FrameGate
@@ -1139,6 +1140,7 @@ def run_combat(task, native, lease, journal, *, player=None, allow_manual_skills
                 if untimed and mode_note != 'on':
                     # 边打边看，不等待：看到就记下；战斗中改不了这项设置，没看到也只提醒。
                     fight_began = fight_began or now
+                    previous_mode = mode_note
                     if fight_icon.simple_mode(frame):
                         mode_note = 'on'
                         task.info_set('操作模式', '简化模式已开启')
@@ -1146,6 +1148,8 @@ def run_combat(task, native, lease, journal, *, player=None, allow_manual_skills
                         mode_note = 'off'
                         task.info_set('操作模式', '格挡、闪避、切人要自己来：这场没有简化模式（对决强敌都这样）' if state.get('timed')
                                       else '没看到简化模式，不会自动格挡和切人，请打完后到战斗设置里打开')
+                    if on_mode is not None and mode_note != previous_mode:
+                        on_mode(mode_note == 'on', state.get('timed'))
                 last_seen = last_clock = now
                 if lost:
                     task.info_set('战斗识别', '已恢复')
