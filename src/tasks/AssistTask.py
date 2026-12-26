@@ -9,6 +9,7 @@ from ok.ui.qt.kit import icon
 from src import task_settings
 from src.daily_flow import battle_mode, mode_prompt
 from src.daily_flow.actions import LeaseBusy, acquire_window_lease, check_task_runtime
+from src.daily_flow.failure import HELD_ADVICE, HELD_INPUT
 from src.daily_flow.journal import ActionJournal, PendingOperationError
 from src.daily_flow.modules import combat, fight_icon, map_travel, qte, story
 from src.daily_flow.player_input import PlayerInput, f10_down, last_input_tick, player_idle
@@ -39,6 +40,7 @@ class Assist(TriggerTask):
     rebind = True  # 每次接手都重新核对游戏窗口（约 0.1 秒）；False 时只在第一次和出错后核对
     _bound = False
     _hits = 0
+    _reported_keys = ''
 
     def on_foreground(self):
         import win32gui
@@ -103,9 +105,12 @@ class Assist(TriggerTask):
                 self._bound = True
                 try:
                     result = self.engage(native, lease)
+                    self._reported_keys = ''
                     if result:
                         self.info_set('状态', result)
                 finally:
+                    if getattr(native, 'keys_cleared', False):
+                        self._reported_keys = ''
                     if hasattr(native, 'on_destroy'):
                         native.on_destroy()
                     else:
@@ -119,7 +124,14 @@ class Assist(TriggerTask):
                 self.info_set('状态', '已按 F10 停止实时辅助')
             elif (isinstance(error, (LeaseBusy, WindowTemporarilyBlocked, RetryExhausted))
                   or any(w in str(error) for w in YIELD)):
-                self.info_set('状态', f'先让开：{error}')
+                notice = f'先让开：{error}'
+                if held := HELD_INPUT.match(str(error)):
+                    notice += HELD_ADVICE
+                    if held['keys'] == self._reported_keys:
+                        self.info['状态'] = notice  # 恢复被「接手」覆盖的状态，不重复写日志
+                        return True
+                    self._reported_keys = held['keys']
+                self.info_set('状态', notice)
             elif not self.wait_for_player(error):
                 raise  # 框架会关掉这一项的开关并报告
         return True

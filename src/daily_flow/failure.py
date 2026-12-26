@@ -214,6 +214,9 @@ class Failure:
     def suggestion(self) -> str:
         if self.notice and self.kind in QUIET_KINDS and not self.pending:
             return self.notice
+        # 整轮停止记录只保留接管原因，没有带上建议。
+        if not self.action and self.kind is Kind.TAKEOVER and HELD_INPUT.match(self.reason):
+            return HELD_ADVICE
         return self.action or _ACTIONS[self.kind]
 
     def lines(self) -> list[str]:
@@ -254,6 +257,9 @@ class Cause:
 _F, _T, _U, _C, _O, _N, _S = (Kind.FOCUS, Kind.TAKEOVER, Kind.UNRECOGNIZED, Kind.CONFLICT, Kind.TIMEOUT,
                               Kind.NOT_SUBMITTED, Kind.STOPPED)
 _COFFEE_START = '停在大世界、主菜单、咖啡机、营业列表或制作画面后再启动'
+_KEY = r'(?:鼠标[左右中]键|Shift|Ctrl|Alt|Esc|[左右] Win 键)'
+HELD_INPUT = re.compile(rf'检测到按键或鼠标(?:持续)?按下(?:（(?P<keys>{_KEY}(?:、{_KEY})*)）)?，停止输入')
+HELD_ADVICE = '请松开提示中的键。如果没按住，逐个按一下再松开。常驻辅助会自动继续'
 # 共享预算（#374）已确认不够的原文，见 ResourceBudget.exhausted。
 SHARED_END = r'(?:共享额度剩余 \d+，不足 \d+|余额 \d+ 扣除 \d+ 后低于预留 \d+)'
 HOTEL_SHORT = r'(?:精力 \d+ 不够.{1,8}的 \d+|' + SHARED_END + ')'
@@ -265,7 +271,8 @@ KNOWN = tuple((re.compile(pattern, re.S), kind, reason, action) for pattern, kin
     (r'窗口失焦或被遮挡|窗口持续遮挡或失焦，未继续输入', _F, None, ''),
     (r'等待游戏窗口切换到前台超时，未发送输入', _F, None, ''),
     (r'Windows 未允许切到前台。请从助手窗口手动启动任务', _F, 'Windows 未允许切到前台', '从助手窗口手动启动任务'),
-    (r'按下 F10，停止本次前台操作|窗口失焦时检测到手动按键或鼠标，停止输入|检测到按键或鼠标(?:持续)?按下，停止输入'
+    (HELD_INPUT.pattern, _T, None, HELD_ADVICE),
+    (r'按下 F10，停止本次前台操作|窗口失焦时检测到手动按键或鼠标，停止输入'
      r'|光标偏移，停止点击|检测到手动按键，停止活动输入|用户接管或手动停止', _T, None, ''),
     (r'活动已暂停，停止按键', _T, '任务已暂停', ''),
     (r'窗口失焦或用户接管，未(?:补)?按 Esc 返回', _S, None, _ACTIONS[Kind.FOCUS]),

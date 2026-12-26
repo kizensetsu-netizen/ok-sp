@@ -257,14 +257,15 @@ class TrainingScrollTests(unittest.TestCase):
     def test_view_turn_while_observing_ignores_only_the_right_button(self):
         self.mouse.position = (260, 130)
         down = {2}
-        with (patch.object(live.win32api, 'GetAsyncKeyState', side_effect=lambda key: 0x8000 if key in down else 0),
+        with (patch('win32con.VK_RBUTTON', 2),
+              patch.object(live.win32api, 'GetAsyncKeyState', side_effect=lambda key: 0x8000 if key in down else 0),
               patch.object(live.win32api, 'mouse_event') as send, patch.object(live.win32api, 'SetCursorPos')):
-            with self.assertRaisesRegex(RuntimeError, '检测到按键或鼠标按下'):
+            with self.assertRaisesRegex(RuntimeError, '检测到按键或鼠标按下（鼠标右键）'):
                 self.native.view_turn(300, self.guard)
             self.native.view_turn(300, self.guard, observing=True)
-            for other in (1, 27):
+            for other, name in ((1, '鼠标左键'), (27, 'Esc')):
                 down.add(other)
-                with self.assertRaisesRegex(RuntimeError, '检测到按键或鼠标按下'):
+                with self.assertRaisesRegex(RuntimeError, f'检测到按键或鼠标按下（{name}）'):
                     self.native.view_turn(300, self.guard, observing=True)
                 down.remove(other)
             self.assertEqual(send.call_count, 1)
@@ -407,6 +408,40 @@ class TrainingScrollTests(unittest.TestCase):
                     self.native.click_client('activity_hand', (691, 965), self.guard)
                 move.assert_not_called()
                 click.assert_not_called()
+
+    def test_clickable_names_only_the_keys_currently_down(self):
+        keys = {1: '鼠标左键', 2: '鼠标右键', 4: '鼠标中键', 16: 'Shift', 17: 'Ctrl', 18: 'Alt',
+                27: 'Esc', 91: '左 Win 键', 92: '右 Win 键'}
+        for code, name in keys.items():
+            with self.subTest(name=name), patch.object(live.win32api, 'GetAsyncKeyState',
+                                                       side_effect=lambda k: 0x8001 if k == code else 1):
+                with self.assertRaisesRegex(RuntimeError, f'^检测到按键或鼠标按下（{name}），停止输入。$'):
+                    self.native.clickable()
+        with patch.object(live.win32api, 'GetAsyncKeyState', return_value=1) as read:
+            self.assertTrue(self.native.clickable())
+            self.assertEqual([call.args[0] for call in read.call_args_list], [0x79, *keys])
+
+    def test_wait_names_the_last_sample_without_polling_again(self):
+        down = {18}
+        def guard():
+            down.clear()
+            down.update((1, 16))
+        live.time.sleep = Mock()
+        with patch.object(live.win32api, 'GetAsyncKeyState', side_effect=lambda k: 0x8000 if k in down else 0) as read:
+            with self.assertRaisesRegex(RuntimeError, '^检测到按键或鼠标持续按下（鼠标左键、Shift），停止输入。$'):
+                self.native._wait_keys_clear(guard)
+        self.assertEqual([call.args for call in live.time.sleep.call_args_list], [(.08,)] * 15)
+        self.assertEqual([call.args[0] for call in read.call_args_list].count(1), 16)
+        self.assertEqual(self.mouse.method_calls, [])
+
+    def test_cursor_stops_before_click_if_key_goes_down_while_hovering(self):
+        down = set()
+        live.time.sleep = lambda _: down.add(17)
+        with patch.object(live.win32api, 'GetAsyncKeyState', side_effect=lambda k: 0x8000 if k in down else 0):
+            with self.assertRaisesRegex(RuntimeError, '检测到按键或鼠标按下（Ctrl），停止输入。'):
+                self.native._settle_cursor(self.point, .09, max_attempts=1)
+        self.mouse.press.assert_not_called()
+        self.mouse.release.assert_not_called()
 
     def test_wait_keys_clear_allows_brief_hold_then_stops_if_persistent(self):
         self.assertFalse(self.native._wait_keys_clear())

@@ -58,6 +58,8 @@ def translate(source, text, level=logging.INFO):
             return _grade(value), f'{key[5:]}：{value}'
         if value == '看到战斗，接手':
             _fight.clear()
+        if held := re.match(r'先让开：检测到按键或鼠标(?:持续)?按下（([^）]+)），停止输入', value):
+            return WARN, f'先让开：松开{held[1]}后自动继续。没按住就按一下再松开'
         if key in _PRESSED and value.isdigit():
             name, count = _PRESSED[key], int(value)
             if count <= _fight.get(name, 0):

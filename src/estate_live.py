@@ -27,6 +27,8 @@ from src.resolution import client_point, supported_size, unsupported_reason
 # 失焦时仍按着这些键或鼠标，视为用户主动操作（如 Alt+Tab、点别处），不自动继续。
 # 不含任务自身可能按住的 W/A/D/Shift/空格。
 MANUAL_KEYS = (1, 2, 4, 17, 18, 27, 91, 92)
+INPUT_NAMES = {1: '鼠标左键', 2: '鼠标右键', 4: '鼠标中键', 16: 'Shift', 17: 'Ctrl', 18: 'Alt',
+               27: 'Esc', 91: '左 Win 键', 92: '右 Win 键'}
 # 能按住的鼠标键、功能键、字母和数字，程序会按的都在里面。不含日文键盘上松开后仍显示按着的切换键。
 HOLDABLE = (1, 2, 4, 5, 6, 8, 9, 13, 16, 17, 18, 27, *range(32, 93))
 RECLAIM_FOCUS_SWITCH = '失焦自动抢回焦点'
@@ -218,6 +220,7 @@ def window_ready():
 
 class LiveInput(PynputInteraction):
     acting = False      # 正在做一次输入，由 one_action 记
+    keys_cleared = False  # 这次接手期间见过松手，再按住时要重新提示
     is_background = False
     _walking = False
     _no_steal_focus = False
@@ -468,8 +471,8 @@ class LiveInput(PynputInteraction):
         self.check()
         if self.is_background:
             return True
-        if self._any_input_held():
-            raise hard_stop('检测到按键或鼠标按下，停止输入。')
+        if held := self._any_input_held():
+            raise hard_stop(f'检测到按键或鼠标按下（{held}），停止输入。')
         if self.point is not None:
             target_screen = win32gui.ClientToScreen(self.target, self.point)
             get_abs = getattr(self.capture, 'get_abs_cords', None)
@@ -489,10 +492,13 @@ class LiveInput(PynputInteraction):
                 raise blocked('目标被遮挡，停止点击。', self.point, reclaim=reclaim)
         return True
 
-    @staticmethod
-    def _any_input_held(ours=None):
-        """有鼠标键或功能键按着。ours 是程序自己正按着的那一个，不算。"""
-        return any(win32api.GetAsyncKeyState(k) & 0x8000 for k in (1, 2, 4, 16, 17, 18, 27, 91, 92) if k != ours)
+    def _any_input_held(self, ours=None):
+        """返回按住的键名，排除程序自己正按着的那一个。"""
+        held = '、'.join(name for key, name in INPUT_NAMES.items()
+                        if key != ours and win32api.GetAsyncKeyState(key) & 0x8000)
+        if not held:
+            self.keys_cleared = True
+        return held
 
     @property
     def busy(self):
@@ -508,12 +514,13 @@ class LiveInput(PynputInteraction):
             self.check()
             if waited and guard is not None:
                 guard()
-            if not self._any_input_held():
+            held = self._any_input_held()
+            if not held:
                 return waited
             if attempt < retries:
                 waited = True
                 time.sleep(interval)
-        raise hard_stop('检测到按键或鼠标持续按下，停止输入。')
+        raise hard_stop(f'检测到按键或鼠标持续按下（{held}），停止输入。')
 
     def _cursor_tol(self) -> int:
         return max(4, round(4 * self.size[0] / 1920))
@@ -552,8 +559,8 @@ class LiveInput(PynputInteraction):
                 if not self._any_input_held() and self._cursor_near(target_screen, tol):
                     return True
             self.point = None
-            if attempt == max_attempts - 1 and self._any_input_held():
-                raise hard_stop('检测到按键或鼠标按下，停止输入。')
+            if attempt == max_attempts - 1 and (held := self._any_input_held()):
+                raise hard_stop(f'检测到按键或鼠标按下（{held}），停止输入。')
             if attempt < max_attempts - 1:
                 # 给用户手部晃动留出缓冲时间，期间持续响应 F10 与切窗。
                 for _ in range(max(1, round(retry_wait / .05))):
@@ -679,8 +686,8 @@ class LiveInput(PynputInteraction):
         self.point = None
         guard()
         self.check()
-        if self._any_input_held(win32con.VK_RBUTTON if observing else None):
-            raise hard_stop('检测到按键或鼠标按下，停止输入。')
+        if held := self._any_input_held(win32con.VK_RBUTTON if observing else None):
+            raise hard_stop(f'检测到按键或鼠标按下（{held}），停止输入。')
         middle = self.size[0]//2, self.size[1]//2
         home = win32gui.ClientToScreen(self.target, middle)
         if tuple(self.capture.get_abs_cords(*middle)) != home:

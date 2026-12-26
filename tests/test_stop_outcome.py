@@ -267,12 +267,18 @@ class CombatTests(RunCase):
                         self.assertIs(self.error, value)
                 self.assertIn(f'｜{kind}：', line)
 
-    def signal(self):
+    def test_held_key_signal_keeps_the_key_and_advice(self):
+        line = self.signal('检测到按键或鼠标持续按下（Shift），停止输入。')
+        self.assertIn('手动接管：检测到按键或鼠标持续按下（Shift）', line)
+        self.assertIn('按一下再松开', line)
+        self.assertIn('Shift', self.shown[0].detail)
+
+    def signal(self, message='没有登记过的接管说明'):
         task = self.make('CombatTask')
         self.bind(task, NS(hwnd_window=self.window), NS())
 
         def run(*args):
-            raise hard_stop('没有登记过的接管说明')  # 只能从信号认出
+            raise hard_stop(message)
         task.run_flow = run
         return self.finish(task, RuntimeError)
 
@@ -1357,6 +1363,8 @@ class KnownTextTests(unittest.TestCase):
     # 已逐条看过、不归类的文字。值为样例时表示原文由变量拼成，样例必须能归类；值为说明时按「原因未确定：原句」显示。
     GUARD, OTHER, DOUBT, RECEIPT = '程序内部防护，正常不会出现', '八个手动任务走不到', '由类型或记录判断', '由历练回执判断'
     REVIEWED = {
+        '检测到按键或鼠标按下（…），停止输入。': ['检测到按键或鼠标按下（鼠标右键），停止输入。'],
+        '检测到按键或鼠标持续按下（…），停止输入。': ['检测到按键或鼠标持续按下（Shift、Ctrl），停止输入。'],
         # 共享额度或预留用完（#374），原因由 ResourceBudget 拼成。
         '…，没有开始': ['共享额度剩余 0，不足 20，没有开始'],
         '已核验领取 …/…，消耗 … 点空闲行程；…剩余 …/300，…': [

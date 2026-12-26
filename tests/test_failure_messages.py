@@ -559,6 +559,13 @@ class DailyTests(unittest.TestCase):
         view = self.view(self.run_daily(lambda g: hard_stop('按下 F10，停止本次前台操作')))
         self.assertIn('一键日常 · 邮件｜手动接管：按下 F10', view.headline)
 
+    def test_held_input_keeps_names_and_advice_in_daily_result(self):
+        text = '检测到按键或鼠标按下（鼠标左键、Shift），停止输入。'
+        view = self.view(self.run_daily(lambda g: hard_stop(text)))
+        self.assertIn('手动接管：' + text.rstrip('。'), view.headline)
+        self.assertIn('松开', view.headline)
+        self.assertIn('按一下再松开', view.detail)
+
     def test_recognition_states(self):
         cases = [('未取得连续一致的页面证据，本项已停止', '页面未识别'), ('提交前复读与已确认页面不一致 3 次，未发送，本项已停止', '识别冲突'),
                  ('总超时，本项已停止', '等待超时'),
@@ -936,6 +943,8 @@ SITES = [
     ('estate_runner.py', '点击前复读超时（超过本步时限），本次未发送。', None, 'TIMEOUT'),
     ('estate_runner.py', '点击前地产状态已变化，本次未点击。', None, 'CONFLICT'),
     ('../estate_live.py', '检测到手动按键，停止活动输入', None, 'TAKEOVER'),
+    ('../estate_live.py', '检测到按键或鼠标按下（', '检测到按键或鼠标按下（鼠标左键、Shift），停止输入。', 'TAKEOVER'),
+    ('../estate_live.py', '检测到按键或鼠标持续按下（', '检测到按键或鼠标持续按下（Ctrl），停止输入。', 'TAKEOVER'),
     ('../estate_live.py', '等待游戏窗口切换到前台超时，未发送输入。', None, 'FOCUS'),
     ('../estate_live.py', '窗口、进程或客户区发生变化，已停止输入。', None, 'STOPPED'),
 ]
@@ -1007,6 +1016,17 @@ class ClassificationTests(unittest.TestCase):
                 self.assertIsNotNone(found)
                 self.assertIs(found.kind, module.Kind[kind])
                 self.assertNotIn('{', found.reason + found.retries)
+
+    def test_held_input_only_accepts_known_names_and_keeps_old_messages(self):
+        module = failure()
+        for duration in ('', '持续'):
+            for names in ('', '（鼠标左键、鼠标右键、鼠标中键、Shift、Ctrl、Alt、Esc、左 Win 键、右 Win 键）'):
+                text = f'检测到按键或鼠标{duration}按下{names}，停止输入'
+                cause = module.known_cause(text + '。')
+                self.assertEqual((cause.kind, cause.reason), (module.Kind.TAKEOVER, text))
+                self.assertIn('按一下再松开', cause.action)
+                self.assertIn('常驻', cause.action)
+        self.assertIsNone(module.known_cause('检测到按键或鼠标按下（其他文字），停止输入。'))
 
     def test_cause_of_an_aborted_round_is_the_cause_inside(self):
         inner = '保留进度重进超时，已停止输入。'

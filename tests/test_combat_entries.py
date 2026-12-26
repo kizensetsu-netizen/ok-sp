@@ -209,7 +209,7 @@ def play(entry, sequence, *, config=None, ocr_cost=.02, missing=(), local=(), at
         check()
         assert not sim.down, f'{sim.down} 仍按住时又要按键'  # 与真实 clickable 相同：有键按下即拒绝
         if happened('takeover') or happened('manual'):
-            raise RuntimeError('检测到按键或鼠标按下')
+            raise RuntimeError('检测到按键或鼠标按下（Shift），停止输入。')
 
     def sleep(seconds):
         executor.paused = executor.paused or happened('pause_now')

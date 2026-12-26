@@ -62,6 +62,72 @@ class AssistTests(unittest.TestCase):
             self.assertIn('先让开', task.info['状态'])
             task.executor.pause.assert_not_called()
 
+    def test_held_notice_follows_the_keys_not_the_wait_duration(self):
+        task = Probe(RuntimeError('检测到按键或鼠标按下（Shift），停止输入。'))
+        with patch.object(task, 'info_set', wraps=task.info_set) as show:
+            self.run_twice(task)
+            for keys in ('Shift', 'Shift、Ctrl'):
+                task.error = RuntimeError(f'检测到按键或鼠标持续按下（{keys}），停止输入。')
+                self.run_twice(task)
+            self.assertEqual(show.call_count, 2)
+            self.assertIn('Shift、Ctrl', task.info['状态'])
+            task.error = None
+            self.run_twice(task)
+            task.error = RuntimeError('检测到按键或鼠标持续按下（Shift、Ctrl），停止输入。')
+            self.run_twice(task)
+            self.assertEqual(show.call_count, 4)
+
+    def test_held_notice_once_until_release_and_fight_resumes(self):
+        from src import estate_live as live
+        down, notices, attacks = {16}, [], []
+
+        class Fight(Probe, module.CombatAssist):
+            config = {}
+            engage = module.CombatAssist.engage
+
+            def info_set(self, key, value):
+                super().info_set(key, value)
+                if value.startswith('先让开'):
+                    notices.append(value)
+
+        def driver():
+            native = live.LiveInput.__new__(live.LiveInput)
+            native.check = native.on_destroy = lambda: None
+            native.identity = 101
+            return native
+
+        def fight(task, native, *args, **kwargs):
+            native._wait_keys_clear(retries=0)
+            attacks.append(1)
+            if len(attacks) == 1:  # 同一场里松开后再按住
+                down.add(16)
+                native._wait_keys_clear(retries=0)
+            return '战斗画面消失'
+
+        task = Fight()
+        task.executor.interaction.foreground_input = driver
+        with (patch.object(module, 'PlayerInput'), patch.object(module, 'ActionJournal', autospec=True),
+              patch.object(module.mode_prompt, 'cancel_button', return_value=None),
+              patch.object(module.combat, 'run_combat', fight),
+              patch.object(live.win32api, 'GetAsyncKeyState', side_effect=lambda k: 0x8000 if k in down else 0)):
+            for _ in range(3):
+                self.assertEqual(self.run_twice(task), (False, True))
+            self.assertEqual((len(notices), attacks), (1, []))
+            self.assertIn('持续按下（Shift）', notices[0])
+            self.assertIn('松开', notices[0])
+            self.assertIn('自动继续', notices[0])
+            self.assertEqual(task.info['状态'], notices[0])
+            down.clear()
+            self.run_twice(task, idle=.2)
+            self.assertEqual(attacks, [])
+            self.run_twice(task)
+            self.assertEqual((len(notices), attacks), (2, [1]))
+            down.clear()
+            self.run_twice(task)
+            self.assertEqual(attacks, [1, 1])
+            self.assertEqual(task.info['状态'], '战斗结束，继续等下一场')
+            task.executor.pause.assert_not_called()
+
     def test_wrong_window_size_is_corrected_instead_of_ignored(self):
         for size, wrong in (((1920, 1200), True), ((1024, 768), True), ((1920, 1080), False), ((2560, 1440), False)):
             with self.subTest(size=size):
