@@ -173,7 +173,9 @@ def slots(frame, task):
 
 
 def accept(frame, task):
-    return find(frame, task, ACCEPT_AREA, '接取悬赏令')
+    """悬赏令上的接取按钮。从板上点开的写「接取悬赏令」，前往告示板时弹出来的只写「接取」；「已接取」不算。"""
+    points = [point for text, point in read(frame, task, ACCEPT_AREA) if '接取悬赏令' in text or text == '接取']
+    return points[0] if len(points) == 1 else None
 
 
 def offer(frame, task):
