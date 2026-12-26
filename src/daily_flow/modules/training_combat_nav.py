@@ -1,12 +1,9 @@
-"""历练战斗局部寻敌：观察序列 → 动作意图。纯决策，不读画面、不发输入。
-
-调用方只能把已核实的视觉信号填进 Observation。当前仓库没有能指示敌人方位或
-已命中的模板（见 tasks/25-training-combat-nav/HANDOFF.md），因此接入 combat.py
-的只有默认关闭的记录模式：只写意图，不转向、不走动。
-"""
+"""历练战斗局部寻敌。记录器只看小地图，决策只写意图，不转向、不走动。"""
 from dataclasses import dataclass, field
 from math import isfinite
 from numbers import Real
+
+from src.daily_flow.modules.training_combat_map import CONTACT, read_map
 
 HAND_BACK = 'hand_back_to_combat'   # 已接敌，交还现有战斗逻辑
 TURN_LEFT = 'turn_left'             # 小幅左转视角
@@ -18,15 +15,16 @@ STOP = 'stop'                       # 停手并说明原因
 BATTLE_OVER = 'battle_over_candidate'  # 已见完成标记，交回外层复核，不等于已领奖
 
 MOVES = (TURN_LEFT, TURN_RIGHT, STEP)
-FRONT_BAND = .15     # |x| 不超过此值视为正前方（x 为敌人信号的归一化水平位置，-1 左，1 右）
+FRONT_BAND = .15     # |x| 不超过此值视为正前方，小地图按相对镜头的角度除以 180
 MIN_GAIN = .05       # 转向后 |x| 至少缩小这么多才算进展
 
 OPTION = '历练寻敌（实验，仅记录意图）'
+MOVE_TEXT = {TURN_LEFT: '计划左转', TURN_RIGHT: '计划右转', STEP: '计划短走'}
 
 
 @dataclass(frozen=True)
 class Limits:
-    """默认值是 AI 选的占位数，待维护者确认或按录像校准。"""
+    """默认值待实机校准。"""
     confirm_frames: int = 3       # 同一方向连续几帧才允许计划动作
     max_gap: float = .5           # 连续帧之间的最大间隔（秒），断帧则重新计数
     settle: float = .8            # 动作后等新帧确认进展的时间窗（秒）
@@ -44,8 +42,8 @@ class Observation:
     frame: int                # 递增帧号，重复或倒退的帧不能作证据
     page: str = 'unknown'     # combat / unknown / settlement / error / cinematic
     clock: bool = False       # 倒计时可见：只说明战斗可能仍在
-    enemies: tuple = ()       # 已核实敌人信号的归一化水平位置
-    engaged: bool = False     # 已核实的接敌信号（当前无来源）
+    enemies: tuple | None = ()  # -1 左，1 右。空元组为未见目标，None 为读不清
+    engaged: bool = False     # 小地图上有点紧贴箭头，仅作接敌估计，不能证明命中
     parry: bool = False
     dodge: bool = False
     reward: bool = False      # 领奖提示：永远不当作敌人
@@ -95,6 +93,14 @@ class Seeker:
 
     def _reset_streak(self):
         self.streak = (None, 0, None)
+
+    def _wait_for_target(self, obs, reason):
+        self._reset_streak()
+        if self.blind_since is None:
+            self.blind_since = obs.t
+        if obs.t - self.blind_since >= self.limits.blind_seconds:
+            return self._end(STOP, '缺少可靠敌人方向，停手')
+        return Intent(REOBSERVE, reason)
 
     def _stalled(self):
         kind = self.pending[0]
@@ -184,15 +190,20 @@ class Seeker:
             self.search_actions = self.no_progress = 0
             self.blocked.clear()
             self._reset_streak()
-            return Intent(HAND_BACK, '已接敌，交还现有战斗逻辑')
+            return Intent(HAND_BACK, '目标在近处，交还现有战斗逻辑')
+
+        if self.search_start is not None and obs.t - self.search_start >= lim.search_seconds:
+            return self._end(STOP, '寻敌超时，停手')
+        if obs.enemies is None:
+            # 读不清不能证明近敌已消失，也不能接着累计同向帧。
+            self._tick_pending(obs)
+            return self._wait_for_target(obs, '小地图读不清，等待新帧')
 
         if self.engaged or self.search_start is None:
             self.engaged = False
             self.search_start = obs.t
             self.search_actions = 0
             conflicts = 0
-        if obs.t - self.search_start >= lim.search_seconds:
-            return self._end(STOP, '寻敌超时，停手')
 
         if obs.reward:
             # 领奖提示可能带方向箭头，但它不是敌人；战斗中出现时视为冲突。
@@ -227,12 +238,8 @@ class Seeker:
             return self._end(STOP, f'寻敌已动作 {self.search_actions} 次仍未接敌')
 
         if target is None:
-            self._reset_streak()
-            self.blind_since = obs.t if self.blind_since is None else self.blind_since
-            if obs.t - self.blind_since >= lim.blind_seconds:
-                return self._end(STOP, '缺少可靠敌人方向，停手')
             label = '换波空窗' if self.ever_engaged else '入场未见目标'
-            return Intent(REOBSERVE, f'{label}，无方向证据，不移动不空挥')
+            return self._wait_for_target(obs, f'{label}，无方向证据，不移动不空挥')
         self.blind_since = None
 
         side = _side(target)
@@ -263,6 +270,8 @@ def replay(observations, limits=None):
 
 
 def mirror(obs):
+    if obs.enemies is None:
+        return obs
     return Observation(**{**obs.__dict__, 'enemies': tuple(-x for x in obs.enemies)})
 
 
@@ -270,10 +279,7 @@ MIRROR_ACTION = {TURN_LEFT: TURN_RIGHT, TURN_RIGHT: TURN_LEFT}
 
 
 class ShadowRecorder:
-    """combat.py 的记录模式：用现有战斗状态构造观察，只写意图，不发任何输入。
-
-    现有状态没有敌人方位或命中信号，所以 enemies 恒为空、engaged 恒为 False。
-    """
+    """只在历练确认战斗后读同一帧，优先看圆点，没有圆点才看远处的弧。"""
     def __init__(self, task):
         self.task = task
         self.seeker = Seeker()
@@ -283,11 +289,19 @@ class ShadowRecorder:
     def record(self, state, now):
         self.frame += 1
         page = state.get('page', 'unknown')
+        enemies, engaged = None, False
+        if page == 'combat' and state.get('frame') is not None:
+            targets = read_map(state['frame'])
+            if targets is not None:
+                dots = [e for e in targets if e.distance is not None]
+                enemies = tuple(e.bearing/180 for e in dots or targets)
+                engaged = any(e.distance <= CONTACT for e in dots)
         obs = Observation(t=now, frame=self.frame, page=page,
+                          enemies=enemies, engaged=engaged,
                           clock=bool(page == 'combat' and state.get('timed')),
                           parry=bool(state.get('parry')), dodge=bool(state.get('dodge')))
         intent = self.seeker.decide(obs)
-        text = f'{intent.action}：{intent.reason}'
+        text = MOVE_TEXT.get(intent.action, intent.reason)
         if text != self.last:
             self.last = text
             self.task.info_set(OPTION, text)

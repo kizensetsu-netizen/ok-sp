@@ -4,13 +4,12 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
-import numpy as np
-
 from src.daily_flow.modules import combat, training_combat_nav as nav
 from src.daily_flow.modules.training_combat_nav import (
     BATTLE_OVER, HAND_BACK, MIRROR_ACTION, MOVES, REOBSERVE, STEP, STOP, TURN_LEFT, TURN_RIGHT,
     YIELD, Limits, Observation, Seeker, mirror, replay)
-from tests.test_combat_entries import ENTRIES, call_options, combat_clock
+from tests.test_combat_entries import ENTRIES, HAS_OK, call_options, combat_clock, frames, play, settings
+from tests.test_training_combat_map import picture
 
 DT = .1
 
@@ -365,7 +364,7 @@ class CombatWiringTests(unittest.TestCase):
         task = SimpleNamespace(executor=executor, info_set=Mock(), sleep=Mock(), ocr=Mock(),
                                config={'总超时（秒）': 90, combat.ATTACK: True, combat.SINGLE: True,
                                        '技能 E': False, '大招 Q': False, **config})
-        image = np.full((1080, 1920, 3), 255, np.uint8)
+        image = picture((-48, 0))
         scene = ['']
         kwargs = call_options(ENTRIES[entry][1], task, None)
         device = SimpleNamespace(press=lambda k: events.append((now[0], 'down', k)),
@@ -412,15 +411,28 @@ class CombatWiringTests(unittest.TestCase):
 
     def test_enabled_shadow_only_records_and_input_is_unchanged(self):
         baseline = self.play('独立历练', {})
-        with patch.object(nav.ShadowRecorder, 'record', autospec=True,
-                          side_effect=nav.ShadowRecorder.record) as record:
+        actions = []
+        record = nav.ShadowRecorder.record
+
+        def observe(recorder, state, now):
+            actions.append(record(recorder, state, now).action)
+
+        with patch.object(nav.ShadowRecorder, 'record', new=observe):
             shadow = self.play('独立历练', {nav.OPTION: True})
-        self.assertEqual(record.call_count, 4)
+        self.assertEqual(actions, [REOBSERVE, REOBSERVE, TURN_LEFT, BATTLE_OVER])
         self.assertIn(nav.OPTION, shadow[2])
         self.assertEqual(shadow[:2], baseline[:2])
         self.assertTrue(baseline[1])
         # 不触发领奖、重开或精力设置：只多出寻敌记录这一项。
         self.assertEqual(shadow[2] - baseline[2], {nav.OPTION})
+
+    @unittest.skipUnless(HAS_OK, '需要 OK 运行库')
+    def test_full_count_also_ends_recording(self):
+        config = settings('独立历练')
+        config[nav.OPTION] = True
+        _, result, shown = play('独立历练', frames('6A 60T'), config=config)
+        self.assertIn('目标完成', result)
+        self.assertIn('已见完成标记', shown[nav.OPTION])
 
 
 if __name__ == '__main__':

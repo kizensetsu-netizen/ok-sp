@@ -944,7 +944,7 @@ def run_combat(task, native, lease, journal, *, player=None, allow_manual_skills
     untimed 也接无倒计时战斗。开战前等 45 秒，开战后等 resume_wait 秒；lost_after 同时指定两段时长。
     开战后画面不明时，wait_reason(hit) 返回等候理由就从当前帧重新计时，仍不出招。
     只有轮到普攻时才调用 choose_attack(frame, state, now)，返回 Attack 或 None（停手）。
-    watch(state, now) 每张画面认完后调用，只供记录，不影响出招。
+    watch(state, now) 每张画面认完后调用，state['frame'] 为本帧，只供读取，不影响出招。
     on_mode(simple, timed) 只在简化模式判断有变化时通知。"""
     from time import monotonic
     from src.daily_flow.key_runtime import check_key_runtime
@@ -1082,8 +1082,6 @@ def run_combat(task, native, lease, journal, *, player=None, allow_manual_skills
                 task.sleep(.02)
                 continue
             evidence.observe(state, now)
-            if watch is not None:
-                watch(state, now)
             # 倒计时消失后，目标行还会留约 2 秒。连续两帧读到同样的「10/10」才算打完；
             # 演出、「9/10」和读不出时照旧等待。外层会复核的玩法和实时辅助各有自己的收尾判断。
             counted, full = full, None
@@ -1091,6 +1089,8 @@ def run_combat(task, native, lease, journal, *, player=None, allow_manual_skills
                 full = fight_icon.full(frame, task)
                 if full and full == counted:
                     state = dict(state, page='settlement', label='已识别目标完成')
+            if watch is not None:
+                watch(dict(state, frame=frame), now)
             if state['page'] in ('settlement', 'error'):
                 return state['label'] + '，已停止单场任务'
             options = player.options(task)
