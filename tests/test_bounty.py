@@ -91,6 +91,10 @@ class ReadingTests(unittest.TestCase):
         self.assertEqual(ui.offer(self.frame, self.task), (ui.SECRET, (1098, 714)))
         self.words[1:] = [('长刀专家', 560, 692), ('“红心”', 680, 692)]
         self.assertEqual(ui.offer(self.frame, self.task), ('长刀专家“红心”', (1098, 714)))
+        self.words[0] = ('接取', 1098, 718)     # 前往告示板时弹出来的悬赏令，按钮只写两个字
+        self.assertEqual(ui.offer(self.frame, self.task), ('长刀专家“红心”', (1098, 718)))
+        self.words[0] = ('已接取', 1098, 718)
+        self.assertIsNone(ui.offer(self.frame, self.task))
         del self.words[0]
         self.assertIsNone(ui.offer(self.frame, self.task))
 
@@ -207,6 +211,7 @@ class Game:
         self.poster = lambda name: name     # 点开的海报上把名字读成了什么
         self.eyed = self.gap = 0.   # 上次看 F10 的时刻，两次之间最长隔了几秒
         self.closer = False         # 人比最近的思维图钉离目标还近
+        self.below = 'board'        # 关掉悬赏令后露出告示板还是地图
         self.rated = 0              # 站着核对过几次转角，走一段路用掉
 
     # ---- 画面 ----
@@ -264,7 +269,10 @@ class Game:
 
     def on_next(self, _): self.page = 'second'
     def on_case(self, _): self.page = 'case'
-    def on_back(self, _): self.page = 'case' if self.page == 'panel' else 'board'  # 没开说明时，同一处是整页的关闭键
+    def on_back(self, _):  # 没开说明时，同一处是整页的关闭键
+        self.page = 'case' if self.page == 'panel' else self.below
+        self.map = 'board' if self.page == 'map' else self.map
+
 
     def on_portrait(self, point):
         if self.page == 'panel':  # 说明开着时点头像只会把它关掉
@@ -479,6 +487,21 @@ class FlowTests(unittest.TestCase):
         self.assertEqual(self.play(game, bounty.BountyRun.take, **{bounty.SKIP: '银刃'}), '哈曼特')
         self.assertEqual(game.log, ['bounty_board', 'bounty_back', 'bounty_poster', 'bounty_accept', 'bounty_case'])
         self.assertEqual(game.board[1].name, '银刃')
+
+    def test_a_poster_over_the_map_is_closed_and_the_trip_goes_on(self):
+        for start in ('case', 'poster'):
+            with self.subTest(start=start):
+                game = Game(['哈曼特', '银刃'])
+                game.below = 'map'
+                game.on_board = lambda _: game.on_poster(ui.POSTERS[1])
+                if start == 'case':
+                    game.page = 'case'
+                    self.assertEqual(self.play(game, bounty.BountyRun.take), '哈曼特')
+                    self.assertEqual(game.log[:3], ['bounty_board', 'bounty_back', 'bounty_travel'])
+                else:
+                    game.on_poster(ui.POSTERS[1])
+                    self.play(game, bounty.BountyRun.leave)
+                    self.assertEqual((game.log, game.page), (['bounty_back', 'bounty_travel'], 'world'))
 
     def test_starts_on_a_poster_and_picks_again(self):
         game = Game(['哈曼特', '银刃'])

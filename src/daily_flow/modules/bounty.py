@@ -177,10 +177,14 @@ class BountyRun:
         return self.close_poster() if here == POSTER else here
 
     def close_poster(self):
-        """启动或前往告示板时已打开悬赏令，先退回板上再挑。"""
-        self.act(lambda: self.click('back', ui.PANEL_BACK), lambda frame: ui.accept(frame, self.task),
-                 lambda frame: self.bounty_page(frame) == ui.BOARD, '没有读出万事公契栏上的悬赏')
-        return ui.BOARD
+        """启动或前往告示板时已打开悬赏令，先关掉再挑。下面可能是告示板，也可能是前往时打开的地图，是地图就传送过去。"""
+        below = self.act(lambda: self.click('back', ui.PANEL_BACK), lambda frame: ui.accept(frame, self.task),
+                         lambda frame: ui.BOARD if self.bounty_page(frame) == ui.BOARD else self.offered(frame),
+                         '没有读出万事公契栏上的悬赏')
+        if below == ui.BOARD:
+            return below
+        self.depart(*below)
+        return HOME
 
     def leave(self):
         """从缉录、告示板或主菜单第二页退回大世界。检查战斗设置、接着跑别的任务都要从那里开始。"""
