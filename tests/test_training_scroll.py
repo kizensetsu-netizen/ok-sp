@@ -243,6 +243,17 @@ class TrainingScrollTests(unittest.TestCase):
                 self.native.view_turn(60, self.guard)
             self.assertEqual(send.call_count, 2)
 
+    def test_view_turn_also_goes_up_and_down(self):
+        self.mouse.position = (260, 130)
+        with patch.object(live.win32api, 'mouse_event') as send, patch.object(live.win32api, 'SetCursorPos'):
+            self.native.view_turn(300, self.guard, down=-80)
+            self.native.view_turn(0, self.guard, down=80)
+            self.assertEqual([call.args[1:3] for call in send.call_args_list], [(300, -80), (0, 80)])
+            for bad in (0, 20001, -20001, True, 50.5):
+                with self.assertRaises(RuntimeError):
+                    self.native.view_turn(0, self.guard, down=bad)
+            self.assertEqual(send.call_count, 2)
+
     def test_view_turn_while_observing_ignores_only_the_right_button(self):
         self.mouse.position = (260, 130)
         down = {2}

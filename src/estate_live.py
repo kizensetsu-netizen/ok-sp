@@ -666,13 +666,13 @@ class LiveInput(PynputInteraction):
         return 'turned'
 
     @one_action
-    def view_turn(self, units, guard, *, observing=False):
-        """发一次横移转视角，右正左负；按着方向键跑动时也能用。observing 表示程序正按住右键观察。
+    def view_turn(self, units, guard, *, observing=False, down=0):
+        """发一次移动转视角：units 横着，右正左负；down 竖着，下正上负。按着方向键跑动时也能用。observing 表示程序正按住右键观察。
 
         转多少度跟移动量、镜头灵敏度成正比；玩家动过鼠标以后还会被游戏放大约 4.2 倍，见 turn_rate。
         连着转时两次之间至少隔 .05 秒，否则后面几次按没放大算，前后不一样。
         """
-        check_view_turn(units, self.size)
+        check_view_turn(units, self.size, down)
         import win32con
         self.point = None
         guard()
@@ -685,8 +685,8 @@ class LiveInput(PynputInteraction):
             raise RuntimeError('坐标不一致')
         if win32gui.WindowFromPoint(home) != self.target:
             raise blocked('游戏画面中央被遮挡，未转动视角。', middle)
-        win32api.mouse_event(win32con.MOUSEEVENTF_MOVE, units, 0, 0, 0)
-        win32api.SetCursorPos(home)  # 游戏只认横移量；光标放回游戏中央，不留在别的窗口上
+        win32api.mouse_event(win32con.MOUSEEVENTF_MOVE, units, down, 0, 0)
+        win32api.SetCursorPos(home)  # 游戏只认移动量；光标放回游戏中央，不留在别的窗口上
 
     def hotel_steer(self, step, guard):
         """按住 W 走门期间的轻量单次水平纠偏（<=60），无 sleep 阻塞。"""

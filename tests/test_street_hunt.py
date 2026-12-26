@@ -1,11 +1,11 @@
 """自动刷狼人：读页面的规则，以及在一条模拟的街上走完整流程。画面和输入都是替身，不启动游戏，不发真实输入。
 
-走路的决定、等画面、停手和领取记录都是真代码。街上人走多快、镜头在哪、对上人要多久照录像量的数写，没有别的行人；
+走路的决定、等画面、停手和领取记录都是真代码。街上人走多快、镜头在哪、对上人要多久、线索什么时候冒出来照录像量的数写；
 跑通只说明流程对得上，不代表实机能用。"""
 from contextlib import ExitStack, contextmanager, nullcontext
 from functools import partial
 from importlib.util import find_spec
-from math import asin, atan2, cos, degrees, hypot, radians, sin
+from math import atan2, cos, degrees, hypot, radians, sin
 from pathlib import Path
 from random import Random
 from tempfile import TemporaryDirectory
@@ -18,7 +18,7 @@ try:
     from src.daily_flow import stop_outcome
     from src.daily_flow.failure import Kind
     from src.daily_flow.journal import ActionJournal
-    from src.daily_flow.modules import (bounty, bounty_ui as ui, marker_walk, pc_ui, street_hunt as hunt,
+    from src.daily_flow.modules import (bounty, bounty_ui as ui, marker_walk, pc_ui, people, street_aim, street_hunt as hunt,
                                         street_map, street_ui)
     from src.daily_flow import turn_rate
     from src.daily_flow.modules.marker_vision import PATROL
@@ -33,8 +33,10 @@ except ModuleNotFoundError as error:
     hunt = None
 
 SIZE = 3840, 2160
-SPEED = 4.2                 # 走路每秒多少米
-RIGHT, BEHIND = .75, 2.     # 按住右键时镜头在角色右边、后面多少米
+SPEED, CREEP = 4.2, 1.8     # 走路每秒多少米；按着右键走就慢得多
+REACH, NECK, TOUCH = 4.2, .83, .35      # 游戏只认这么多米以内的人；脖子在身高的几成；准星离它不到这么多米就对上（12-26 实机）
+RIGHT, BEHIND, EYE = .73, 1.5, 1.36     # 按住右键时镜头在角色右边、后面多少米，离地多高
+FOCAL = 969                 # 按住右键时 1920×1080 画面的焦距
 
 
 def wrap(angle):
@@ -166,11 +168,14 @@ class Street:
         self.people, self.things, self.gold, self.walls = list(people), [], [], []     # things：打完后地上还有的别的东西
         self.page, self.now, self.due = page, 0., None
         self.tracked, self.land = tracked or SPOTS[0], land     # 正在追踪的巡逻点；传送落在巡逻点旁边多远
-        self.x, self.y, self.yaw = self.tracked.x+500, self.tracked.y+500, 0.
+        self.crowd = []                     # 普通路人；邮筒、雕像也在里面，对不上，只是也会被框出来
+        self.x, self.y, self.yaw, self.pitch = self.tracked.x+500, self.tracked.y+500, 0., 0.       # pitch：往下看多少度
         self.centre = self.panel = None
         self.shift = 0., 0.
-        self.held = None
-        self.raised = self.rest = self.locked_at = 0.
+        self.held, self.legs = None, False      # 按着什么；按着右键时是不是同时按着 W
+        self.raised = self.locked_at = 0.
+        self.torn = None                    # 对着人时转开了一大下，什么时候松开他
+        self.outed = set()                  # 已经亮出职业的普通人，再对上马上又亮
         self.locked = self.freed = self.caught = None
         self.trips, self.visited, self.log = 262, [], []
         self.lag, self.flicker, self.luck = .1, 0., Random(1)   # 认一张画面多久；多大比例的画面认不出外圈
@@ -184,7 +189,12 @@ class Street:
         self.near_already = False           # 人比思维图钉离巡逻点近，游戏会再问一次
         self.ambush = None                  # 从什么时候起，走着走着有别的敌人扑上来
         self.unmarked = 0                   # 头几次揭发后红标没锁在正中：没人打他，他就接着走路，这场散了
-        self.rate, self.aim = turn_rate.START, 1.       # 每个鼠标单位转多少度；按住右键时再乘几倍
+        self.rate, self.aim, self.dive = turn_rate.START, 1., .52   # 每个鼠标单位转多少度；按住右键时往右、往下各再乘几倍
+        self.skew = 0.                      # 小地图的尖角偏了多少度
+        self.leaves = 0.                    # 远处的小尖角有多大比例压在红叶上认不出来，看着像人就在身边
+        self.unseen = 0.                    # 画面里的人有多大比例没框出来
+        self.stages = []                    # 按住右键以后哪一步在什么时候：[(时间, 步骤)]
+        self.left = 0., 0., 0.              # 视角还没转完的：往右、往下多少度，到什么时候转完
         self.nudge, self.loud = None, 0     # 玩家什么时候动一下鼠标；动过以后还要来回动几小下，游戏才不再放大
         self.dark = False                   # 两张画面怎么也比不出转了多少
         self.unmapped = False               # 从小地图上看不出自己走到了哪里
@@ -196,6 +206,7 @@ class Street:
         self.slips = False                  # 「揭发」亮着，准星却已经不在人身上
         self.stiff = False                  # 按着右键时点左键没有反应，松开马上点才行
         self.breaks = 0                     # 头几次刚对上就又丢了
+        self.grip = 99.                     # 对上以后多少秒他就走出了范围，又丢了
         self.flees = False                  # 第一次没对上，他就走远了
         self.grasp, self.slide = 2., 0.     # 离奖励多近才有 F 提示；松开 W 后还往前滑多远
         self.glimpse, self.lit = 1e9, None  # F 提示出现后只亮多少秒；什么时候开始亮的
@@ -232,8 +243,12 @@ class Street:
             self.yaw, self.unturned = wrap(self.yaw+part), (left-part, done)
             if self.due and self.now >= self.due[0]:
                 self.page, self.due = self.due[1], None
-            for one in self.people:     # 在活动范围里来回走
-                x, y = one.x+one.pace[0]*dt, one.y+one.pace[1]*dt
+            right, down, end = self.left
+            part = min(1, dt/max(dt, end-self.now+dt))
+            self.yaw, self.pitch, self.left = wrap(self.yaw+right*part), self.pitch+down*part, (right*(1-part), down*(1-part), end)
+            slow = .1 if self.locked else 1     # 对上人以后时间变慢
+            for one in self.people+self.crowd:      # 在活动范围里来回走
+                x, y = one.x+one.pace[0]*dt*slow, one.y+one.pace[1]*dt*slow
                 if hypot(x-one.home.x, y-one.home.y) > max(one.home.reach, hypot(one.x-one.home.x, one.y-one.home.y)):
                     one.pace = -one.pace[0], -one.pace[1]
                 else:
@@ -243,38 +258,68 @@ class Street:
             if self.page == 'stance' and self.now-self.exposed > 8:
                 self.page = 'world'
             if self.page == 'world':
-                self.go({'w': 1, 's': -1}.get(self.held, 0)*SPEED*dt)
-                self.observe(dt)
+                self.go(({'w': SPEED, 's': -SPEED}.get(self.held, 0)+CREEP*(self.legs and not self.locked))*dt)
+                self.observe()
 
     def go(self, far):
-        """往前走一步；碰到墙就贴着墙滑。"""
+        """往前走一步；碰到墙就贴着墙滑，人也挡路。"""
         x, y = self.x+sin(radians(self.yaw))*far, self.y-cos(radians(self.yaw))*far
         for x, y in ((x, y), (x, self.y), (self.x, y)):
-            if not any(left < x < right and top < y < bottom for left, top, right, bottom in self.walls):
+            if (not any(left < x < right and top < y < bottom for left, top, right, bottom in self.walls)
+                    and not any(hypot(one.x-x, one.y-y) < min(.7, hypot(one.x-self.x, one.y-self.y)) for one in self.people+self.crowd)):
                 self.x, self.y = x, y
                 return
 
-    def observe(self, dt):
-        """准星在伪装者身上停 .4 秒就对上，再过 4.5 秒能揭发；别的方向一直对不上。"""
-        if self.locked and self.breaks and self.now-self.locked_at >= .4:
-            self.breaks, self.locked, self.rest = self.breaks-1, None, 0.
-        if self.held != 'right' or self.now-self.raised < .3 or self.locked:
+    def shot(self, x, y, high):
+        """按住右键时，街上离地 high 米的一点：(离镜头往前多少米, 画面里横着、竖着在第几个像素)。镜头绕着角色转。"""
+        turn, dive = radians(self.yaw), radians(self.pitch)
+        ahead, right = (x-self.x)*sin(turn)-(y-self.y)*cos(turn), (x-self.x)*cos(turn)+(y-self.y)*sin(turn)-RIGHT
+        deep, up = ahead*cos(dive)-(high-EYE)*sin(dive)+BEHIND, ahead*sin(dive)+(high-EYE)*cos(dive)
+        return deep, 960+FOCAL*right/max(deep, .1), 540-FOCAL*up/max(deep, .1)
+
+    def boxes(self):
+        """画面里框得出来的人，还有角色自己。被角色挡住的、出了画面的没有。"""
+        found = [people.Person(230., 250., 780., 1075., .85)]
+        for one in self.people+self.crowd:
+            (deep, x, top), (_, _, bottom) = (self.shot(one.x, one.y, high) for high in (one.tall, 0))
+            half = .17*(bottom-top)
+            if deep > .5 and -half < x < 1920+half and not (deep > BEHIND and 250 < x < 760) and top < 1000 and not one.hidden and one.framed:
+                found.append(people.Person(max(0., x-half), max(0., top), min(1920., x+half), min(1080., bottom), .7))
+        return found
+
+    def under(self, one):
+        """准星扫过他的脖子，而且他就在跟前。"""
+        deep, x, y = self.shot(one.x, one.y, NECK*one.tall)
+        return (hypot(one.x-self.x, one.y-self.y) < REACH and deep > .5 and hypot(x-960, y-540)*deep < TOUCH*FOCAL
+                and not (one.hidden or one.post))
+
+    def observe(self):
+        """准星一碰到人就对上，伪装者和普通人一样；对上以后镜头自己跟着他，转开一大下才松开。"""
+        if self.locked and self.breaks and self.now-self.locked_at >= .4:       # 他正好走出了范围
+            one, far = self.locked, hypot(self.locked.x-self.x, self.locked.y-self.y)
+            one.x, one.y = (at+(at-ours)*max(0, REACH+.5-far)/far for at, ours in ((one.x, self.x), (one.y, self.y)))
+        if self.locked and (self.now-self.locked_at >= (.4 if self.breaks else self.grip) or self.torn and self.now >= self.torn):
+            self.breaks, self.locked, self.torn = max(0, self.breaks-1), None, None
+            self.stages.append((self.now, '转开'))
+        if self.held != 'right' or self.now-self.raised < .2 or self.locked:
             return
-        turn = radians(self.yaw)
-        x = self.x+cos(turn)*RIGHT-sin(turn)*BEHIND
-        y = self.y+sin(turn)*RIGHT+cos(turn)*BEHIND
-        for one in self.people:
-            far = hypot(one.x-x, one.y-y)
-            if far < 20 and not one.hidden and abs(wrap(degrees(atan2(one.x-x, y-one.y))-self.yaw)) < degrees(asin(min(1., .35/far))):
-                self.rest += dt
-                if self.rest >= .4:
-                    self.locked, self.locked_at = one, self.now
-                return
-        self.rest = 0.
+        one = next(filter(self.under, self.people+self.crowd), None)
+        if one:
+            self.locked, self.locked_at, self.left = one, self.now, (0., 0., 0.)
+            self.stages.append((self.now, '对上'))
 
     def revealed(self):
         """对上的人，要到能揭发的时候。"""
-        return self.locked if self.locked and self.now-self.locked_at >= 4.5 else None
+        return self.locked if self.locked and self.locked.guilty and self.now-self.locked_at >= 4.3 else None
+
+    def clues(self):
+        """对上以后冒出的三处线索，每条隔 .65 秒；一轮之后伪装者的会消失再来一轮，普通人的留着，右边亮出职业。"""
+        if not self.locked:
+            return (None,)*3, False
+        since, one = self.now-self.locked_at, self.locked
+        since = since % 2 if one.guilty else since
+        card = not one.guilty and since >= (.3 if id(one) in self.outed else 2.1)
+        return tuple(clue if since >= .1+.65*i else None for i, clue in enumerate(one.clues)), card
 
     def ring(self):
         """小地图外圈：20 米内有伪装者变红，打完后变金指着奖励。"""
@@ -285,7 +330,9 @@ class Street:
         far = hypot(x-self.x, y-self.y)
         if color == PLAIN or far > 20:
             return Ring(PLAIN)
-        return Ring(color, BESIDE) if far < 3 else Ring(color, NEAR if far < 7 else FAR, self.bearing(x, y))
+        if far < 3 or far > 7 and self.luck.random() < self.leaves:
+            return Ring(color, BESIDE)
+        return Ring(color, NEAR if far < 7 else FAR, wrap(self.bearing(x, y)+self.skew))
 
     def mark(self):
         """正在追踪的巡逻点：15 米内没有标记，35 米内小地图上量得出距离，再远只有方向，看得见它时才读得到距离。"""
@@ -299,11 +346,16 @@ class Street:
 
     def look(self):
         """此刻的画面。"""
-        ready = self.revealed()
+        ready, aiming = self.revealed(), self.page == 'world' and self.held == 'right' and self.now-self.raised >= .1
+        if self.locked and self.locked.guilty and 4 < self.now-self.locked_at < 4.3:    # 「揭发」刚出来时一闪一闪的，按了也没有用
+            ready = self.locked if int(self.now*20) % 2 else None
         watch = LOCK if self.locked and not (ready and self.slips) else AIM
+        if self.locked and self.now-self.locked_at < .3:       # 刚对上时，准星和徽记都在变
+            watch = None
+        clues, card = self.clues()
         return NS(page=self.page, ring=self.ring(), mark=self.mark(), place=(self.x, self.y, self.yaw), ready=ready, kind=ready and ready.kind, at=self.now,
                   told=self.page == 'world' and self.now-self.told < 2, marked=self.page == 'stance' and not self.hid, loot=self.prompt(),
-                  watch=watch if self.page == 'world' and self.held == 'right' and self.now-self.raised >= .3 else None)
+                  watch=watch if aiming else None, clues=clues, card=card, people=self.boxes() if aiming else [], pitch=self.pitch)
 
     def prompt(self):
         """F 旁边写着「拾取」。"""
@@ -427,45 +479,69 @@ class Street:
 
     def hold(self, controller, buttons, seconds, guard, release_when=None):
         assert self.page in ('world', 'stance')
+        if buttons == ('w',):               # 按着右键往前走
+            assert self.held == 'right' and not self.legs
+            self.legs, end = True, self.now+seconds
+            try:
+                while self.now < end and not release_when():
+                    guard()
+                    self.pass_time(.005)
+            finally:
+                self.legs = False
+            return
         if self.page == 'stance':           # 打一下，逼他现形
             self.people.remove(self.caught)
             self.page, self.due = 'cutscene', (self.now+3, 'fight')
         elif buttons == ('left',):
             self.caught = self.revealed() if self.held else self.freed and self.now-self.freed[1] < .1 and self.freed[0]
             if not self.caught:
-                self.swings += 1
+                self.swings += not (self.locked and self.locked.guilty and self.now-self.locked_at > 4)
             elif not (self.held and self.stiff):
                 self.locked, self.exposed, self.page, self.due = None, self.now, 'cutscene', (self.now+2, 'stance')
                 self.unmarked, self.hid = max(0, self.unmarked-1), self.unmarked > 0
         if buttons == ('left',):
             return
         assert self.held is None
-        self.held, self.raised, self.rest, end = 'right', self.now, 0., self.now+seconds
+        self.held, self.raised, end = 'right', self.now, self.now+seconds
+        self.stages.append((self.now, '按下'))
         try:
             while self.now < end and not release_when():
                 guard()
                 self.pass_time(.005)
         finally:
             self.freed = (self.revealed(), self.now)
+            self.outed |= {id(self.locked)} if self.clues()[1] else set()
+            self.stages.append((self.now, '松开'))
             self.held = self.locked = None
         if self.flees:
             self.flees = False
             for one in self.people:
                 one.x, one.y, one.hidden = self.x+sin(radians(self.yaw))*35, self.y-cos(radians(self.yaw))*35, False
 
-    def turn(self, units, guard, *, observing=False):
-        assert observing == (self.held == 'right') and 0 < abs(units) <= 20000
+    def turn(self, units, guard, *, observing=False, down=0):
+        assert observing == (self.held == 'right') and (units or down) and max(abs(units), abs(down)) <= 20000
         if observing:
-            self.observed.append((self.bearing(self.people[0].x, self.people[0].y), units))
+            self.observed.append((self.now, units, down))
+            self.swivel(units*self.rate*self.aim, down*self.rate*self.dive)
+            return
         loud = self.amplified()
         if abs(units) == 2:
             self.loud = max(0, self.loud-1)
             return
         late = self.now-self.turned < .3        # 上一下还没转完又转，叠在一起
-        full = units*self.rate*(self.aim if observing else 1)*loud*(6 if late else 1)
+        full = units*self.rate*loud*(6 if late else 1)
         self.unturned, self.turned = (self.unturned[0]+full, self.now+self.swing), self.now
         if not self.swing:
             self.yaw, self.unturned = wrap(self.yaw+full), (0., 0.)
+        self.pitch += down*self.rate*.52*loud
+
+    def swivel(self, right, down):
+        """按住右键时转一下：.15 秒转完，连着转也一下不少。对着人时转不动，要转开一大下，过一会儿才松开他。"""
+        loud, still = self.amplified(), self.left if self.now < self.left[2] else (0., 0., 0.)
+        self.turned = self.now
+        if not self.locked or abs(right*loud) >= 35:
+            self.left = still[0]+right*loud, still[1]+down*loud, self.now+.15
+            self.torn = self.now+.35 if self.locked else None
 
     def steer(self, step, guard):
         """一步两个单位，分成 120 个单位一片连着发：放大时只有头一片被放大。"""
@@ -509,7 +585,21 @@ class Street:
                 return before == frame.place and not self.street.shade
         def turned(before, after):
             angle = wrap(after.place[2]-before.place[2])
+            if self.freed and before.at-self.freed[1] < .3:     # 刚松开右键，镜头还在往后退，两张画面对得上，角度却是错的
+                angle *= 2
             return None if self.dark or abs(angle) > turn_rate.FURTHEST else angle
+
+        def moved(before, after):
+            self.pass_time(.05)
+            right, down = wrap(after.place[2]-before.place[2]), after.pitch-before.pitch
+            return None if self.dark or abs(right) > 35 or abs(down) > 20 else (right, down)
+
+        def find(frame):
+            self.pass_time(.03)
+            found = [one for one in frame.people if self.luck.random() >= self.unseen]
+            if len(found) > 1:
+                self.stages.append((self.now, '框出'))
+            return found
 
         def ground(frame, t):
             (x, y, yaw), known = frame.place, frame.page == 'world' and not self.unmapped
@@ -519,6 +609,8 @@ class Street:
         shown = lambda name, point: lambda frame, *_: point if frame.page == name else None
         return (
             (turn_rate, dict(TURN=turn_rate.TurnRate(), turned=turned)),
+            (people, dict(find=find, load=lambda: None)),
+            (street_aim, dict(moved=moved, clues=lambda frame: frame.clues, cleared=lambda frame: frame.card)),
             (pc_ui, dict(read_pc=lambda frame, *_: NS(page={'world': HOME, 'menu': MENU}.get(frame.page)))),
             (bounty, dict(monotonic=clock)),
             (bounty.street_vision, dict(watching=lambda frame: frame.watch)),
@@ -547,9 +639,16 @@ def end(reason, walked, seen, caught, claimed=0, chosen=16, skipped=''):
     return f'{reason}。选了 {chosen} 个巡逻点，走到 {walked} 个，看到 {seen} 个可疑的人，抓到 {caught} 个，领奖 {claimed} 次{skipped}'
 
 
-def wolf(spot, right=8., down=10., pace=(0., 0.), loot=True, hidden=False, kind='狼人'):
-    """巡逻点附近的一个伪装者。hidden：外圈会红，但人怎么也对不上，例如在屋里。"""
-    return NS(home=spot, x=spot.x+right, y=spot.y+down, pace=pace, loot=loot, hidden=hidden, kind=kind)
+def wolf(spot, right=8., down=10., pace=(0., 0.), loot=True, hidden=False, kind='狼人', tall=1.65, framed=True, clues=(RED, PLAIN, PLAIN)):
+    """巡逻点附近的一个伪装者。hidden：外圈会红，但人怎么也对不上，例如在屋里。framed 为 False：画面里框不出来，例如戴着大帽子。"""
+    return NS(home=spot, x=spot.x+right, y=spot.y+down, pace=pace, loot=loot, hidden=hidden, kind=kind, tall=tall, framed=framed,
+              clues=clues, guilty=True, post=False)
+
+
+def passer(spot, right, down, pace=(0., 0.), tall=1.65, post=False):
+    """普通路人。post：是个邮筒，框得出来，对不上。"""
+    return NS(home=spot, x=spot.x+right, y=spot.y+down, pace=pace, hidden=False, tall=tall, framed=True, clues=(PLAIN,)*3,
+              guilty=False, post=post)
 
 
 @contextmanager
@@ -623,33 +722,174 @@ class FlowTests(Records):
 
     def test_a_walking_one_is_followed_even_when_reading_is_slow(self):
         for pace in ((1.2, 0.), (-.8, .8), (0., -1.2)):
-            street = Street(wolf(SPOTS[0], pace=pace))
+            street = Street(wolf(SPOTS[0], 0, -12, pace=pace))
             street.lag, street.flicker = .3, .2
             self.assertEqual(self.play(street, **{hunt.LIMIT: 1}), end('已抓到设定的个数', 1, 1, 1), pace)
 
-    def test_turn_and_observation_have_independent_rates(self):
-        for gain in (.2, .4, 1, 2, 4.2, 8.4):
-            for aim in (.15, .2, .4, 1, 2, 4.2, 8.4, 9):
-                with self.subTest(gain=gain, aim=aim):
-                    street = Street()
-                    street.rate *= gain
-                    street.aim = aim
-                    street.people.append(wolf(street, 6, 0))
-                    self.assertEqual(self.play(street, **{hunt.LIMIT: 1}), end('已抓到设定的个数', 0, 1, 1))
-                    self.assertAlmostEqual(street.observed[0][0], 10, delta=.1)
-                    if len(street.observed) >= 3:
-                        angle, units = street.observed[2]
-                        self.assertLess(abs(angle-units*street.rate*aim-10), 10)
+    def look_around(self, wolves, crowd=(), **change):
+        """站在街上按一次右键找人。人写成 (方向, 多远, 其他)。返回这条街和从开始到每一次对上人用了多少秒。"""
+        street = Street()
+        vars(street).update(change)
+        for place, kind, who in (street.people, wolf, wolves), (street.crowd, passer, crowd):
+            for angle, far, *more in who:
+                place.append(kind(street, far*sin(radians(angle)), -far*cos(radians(angle)), **(more[0] if more else {})))
+        with stage(street) as native:
+            street.run = self.hunter(street, native)
+            street.found = street.run.expose()
+        self.assertEqual(street.swings, 0)
+        return street, [at for at, step in street.stages if step == '对上']
 
-    def test_someone_walking_nearby_does_not_throw_the_aim_off(self):
-        """按住右键时人自己也在走，尖角的变化不全是转出来的。算错一次倍数，下一下就会甩出去一百多度。"""
-        for pace in ((1.2, 0.), (0., -1.2), (1.1, 1.1)):
-            for right in (-7, -4, 4, 7):
-                with self.subTest(pace=pace, right=right):
-                    street = Street()
-                    street.people.append(wolf(street, right, 3, pace=pace))
-                    self.assertEqual(self.play(street, **{hunt.LIMIT: 1}), end('已抓到设定的个数', 0, 1, 1))
-                    self.assertLess(max(abs(units*street.rate) for _, units in street.observed), 45)
+    def test_the_ones_that_used_to_get_away_are_locked_within_seconds(self):
+        """12-25 实机漏掉的：矮个子（准星从头顶上过去了）、走着的、就在身边的、尖角指偏了的；左右乱扫也太慢。"""
+        for name, one, change, limit in (
+                ('正前方', (8, 4), {}, 1), ('右边', (35, 4), {}, 1.5), ('被自己挡住', (-25, 4), {}, 1.5),
+                ('矮', (15, 4, dict(tall=1.2)), {}, 1.5), ('小孩', (-10, 3.5, dict(tall=1.)), {}, 1.5),
+                ('往右走', (12, 3.5, dict(pace=(1.3, 0.))), {}, 1.5), ('往左走', (25, 4, dict(pace=(-1.3, 0.))), {}, 1.5),
+                ('朝这边走', (-15, 5, dict(pace=(.4, 1.2))), {}, 1.5), ('身边右侧', (60, 2), {}, 1.5), ('身后', (170, 2), {}, 3),
+                ('身边左侧', (-80, 2), {}, 1.5), ('尖角偏右', (0, 4), dict(skew=25.), 1.5), ('尖角偏左', (10, 4), dict(skew=-25.), 1.5),
+                ('戴大帽子框不出来', (18, 4, dict(framed=False)), dict(skew=8.), 2.5), ('常常漏掉', (20, 4), dict(unseen=.3), 2.5),
+                ('还有六米', (10, 6), {}, 2), ('往前走着，还有五米', (0, 5, dict(pace=(0., -1.))), {}, 3)):
+            with self.subTest(name):
+                street, locks = self.look_around([one], **change)
+                self.assertTrue(street.found)
+                self.assertEqual(len(locks), 1)
+                self.assertLess(locks[0], limit)
+
+    def test_passers_by_are_let_go_after_two_white_clues(self):
+        """路人也会对上：两条线索是白字就松开，转向下一个，不等 6 秒，也不会一按下又对上他。"""
+        for name, wolves, crowd, change in (
+                ('挡在前面', (20, 6), [(5, 5), (38, 5.5)], dict(skew=-12.)), ('走着的', (20, 6), [(5, 5, dict(pace=(1.2, 0.)))], dict(skew=-12.)),
+                ('都在身边', (120, 2.4), [(20, 1.8), (-60, 2.5)], {}), ('转过去的路上', (38, 6), [(8, 5), (22, 5.5)], dict(skew=8.)),
+                ('一群', (20, 6), [(-5, 6), (8, 5), (33, 5), (45, 6), (12, 9)], dict(skew=-10.)),
+                ('红字出在第二条', (20, 6, dict(clues=(PLAIN, RED, PLAIN))), [(5, 5)], dict(skew=-12.))):
+            with self.subTest(name):
+                street, locks = self.look_around([wolves], crowd, **change)
+                self.assertIs(street.found, True)
+                self.assertLessEqual(len(locks), len(crowd)+1)
+                freed = [at for at, step in street.stages if step in ('松开', '转开')]
+                for at, off, on in zip(locks, freed, locks[1:]):
+                    self.assertLess(off-at, 1.4)
+                    self.assertLess(on-off, 1.5)
+
+    def test_the_prompt_is_answered_at_once(self):
+        """12-26 实机：「揭发」出现后又等了半秒，他正好走出范围，白等了四秒。"""
+        street, locks = self.look_around([(20, 3)], grip=4.5)
+        self.assertTrue(street.found)
+        self.assertEqual(len(locks), 1)
+
+    def test_one_seen_with_a_red_clue_is_aimed_at_again_when_he_is_lost(self):
+        """12-26 实机：冒出红字以后又丢了，却当他已经看过，转去看别人。"""
+        street, locks = self.look_around([(20, 3.5)], [(50, 2.5), (80, 2)], breaks=1, skew=20.)
+        self.assertTrue(street.found)
+        self.assertEqual(len(locks), 2)
+
+    def test_a_letter_box_is_not_waited_for(self):
+        street, locks = self.look_around([(20, 6)], [(6, 4, dict(post=True))], skew=-10.)
+        self.assertTrue(street.found)
+        self.assertLess(locks[0], 2.5)
+
+    def test_the_turn_is_measured_on_the_picture_whatever_the_settings(self):
+        """按住右键时转得快慢各人不同，也可能忽然变：看景物挪了多少来量，人自己在走也不会算错，不会甩出去一大圈。"""
+        for aim in (.4, 1, 2, 4.2):
+            for pace in ((0., 0.), (1.2, 0.), (-1., -.6)):
+                with self.subTest(aim=aim, pace=pace):
+                    street, locks = self.look_around([(30, 4, dict(pace=pace))], aim=aim, dive=.52*aim)
+                    self.assertTrue(street.found)
+                    self.assertLess(locks[0], 3 if aim == 1 else 5)
+                    self.assertLess(max(abs(right)*street.rate*aim for _, right, _ in street.observed), 80)
+
+    def test_the_rate_of_the_aim_does_not_follow_the_other_one(self):
+        """12-26 实机：平时的转角一次量错了三倍，按着右键也跟着转过头。量过以后两边各记各的。"""
+        for wrong in 3, .3:
+            street = Street()
+            street.people.append(wolf(street, 2., -3., hidden=True))
+            with self.subTest(wrong), stage(street) as native:
+                run = self.hunter(street, native)
+                self.assertFalse(run.expose())
+                street.people[0].hidden, turn_rate.TURN.value, street.yaw = False, street.rate*wrong, 0.
+                street.observed.clear()
+                self.assertTrue(run.expose())
+                self.assertLess(sum(abs(right)*street.rate for _, right, _ in street.observed), 60)
+
+    def test_the_view_has_settled_before_the_next_turn_is_measured(self):
+        """12-26 实机：松开右键镜头还在往后退，这时量转角量错了三倍，接下来每一下都转过头，还要重新核对四秒。"""
+        street = Street()
+        street.people.append(wolf(street, 2., -3., hidden=True))
+        with stage(street) as native:
+            run = self.hunter(street, native)
+            run.turn(10)
+            self.assertFalse(run.expose())
+            run.turn(10)
+            self.assertAlmostEqual(turn_rate.TURN.value, street.rate)
+
+    def test_the_chase_goes_on_until_the_game_can_lock_on_him(self):
+        """外圈七米就换成大尖角，游戏却只认约 4 米以内的人：走到跟前再按右键。"""
+        for pace in ((0., 0.), (0., -1.2), (1., .5)):
+            street, far, begin = Street(tracked=SPOTS[0]), [], street_aim.Aim.begin
+            street.people.append(wolf(street, 5., -14., pace=pace))
+
+            def look(aim, ring):
+                far.append(hypot(street.people[0].x-street.x, street.people[0].y-street.y))
+                return begin(aim, ring)
+            with self.subTest(pace), stage(street) as native:
+                run = self.hunter(street, native)
+                with patch.object(street_aim.Aim, 'begin', look):
+                    self.assertTrue(run.catch(SPOTS[0]))
+                self.assertEqual(len(far), 1)
+                self.assertLess(far[0], 5)
+
+    def test_the_only_one_in_sight_is_not_followed_when_the_pointer_shows_elsewhere(self):
+        """12-26 实机：尖角指着左边，却跟着右边唯一框得出来的路人走了一秒多；人就在身后，却朝前面 5 米的路人走了两秒。"""
+        for one, other in ((-25, 5), (8, 6.3, dict(pace=(.3, -1.2)))), ((175, .9), (0, 4.5)):
+            with self.subTest(one):
+                street, locks = self.look_around([one], [other])
+                self.assertTrue(street.found)
+                self.assertEqual(len(locks), 1)
+                self.assertLess(locks[0], 3)
+
+    def test_one_a_little_too_far_is_walked_up_to_without_letting_go(self):
+        """游戏只认约 4 米以内的人：准星已经在他身上也对不上，就按着右键朝他走。"""
+        street, locks = self.look_around([(10, 6)])
+        self.assertTrue(street.found)
+        self.assertEqual([step for _, step in street.stages if step == '按下'], ['按下'])
+        self.assertGreater(hypot(street.x-street.tracked.x-500, street.y-street.tracked.y-500), 1)
+
+    def test_a_passer_by_is_left_with_the_button_held(self):
+        street, locks = self.look_around([(120, 2.4)], [(20, 1.8), (-60, 2.5)])
+        self.assertTrue(street.found)
+        self.assertEqual(len(locks), 3)
+        self.assertEqual([step for _, step in street.stages if step in ('按下', '转开')], ['按下', '按下', '转开'])      # 头一个时还没量过转角，不敢一下转那么多
+
+    def test_a_tip_lost_against_the_leaves_does_not_stop_the_walk(self):
+        """12-26 实机：人还在七米外，尖角压在红叶上认不出来，就当成到了身边，停下来白找了两次。"""
+        street, far = Street(tracked=SPOTS[0]), []
+        street.leaves = .5
+        real = street_aim.Aim.begin
+
+        def begin(aim, ring):
+            far.append(hypot(street.people[0].x-street.x, street.people[0].y-street.y))
+            return real(aim, ring)
+        with stage(street) as native:
+            run = self.hunter(street, native)
+            self.assertFalse(run.alarmed(run.frame()))
+            street.people.append(wolf(street, 9., -15.))
+            with patch.object(street_aim.Aim, 'begin', begin):
+                self.assertTrue(run.catch(SPOTS[0]))
+        self.assertLess(max(far), 7.5)
+
+    def test_the_view_is_level_again_when_nobody_was_there(self):
+        street, locks = self.look_around([(15, 4, dict(tall=1.2, hidden=True))])
+        self.assertFalse(street.found or locks)
+        self.assertAlmostEqual(street.pitch, 0, delta=1)
+        self.assertGreater(max(down for *_, down in street.observed), 0)
+        self.assertLess(street.now, hunt.LOOK+2)
+
+    def test_the_view_is_level_again_after_the_last_passer_by(self):
+        """对着最后一个路人松开右键，没有人可看了：松开以后也要转平，不然接着低着头走。"""
+        street, locks = self.look_around([(8, 5, dict(hidden=True))], [(8, 2.2, dict(tall=1.1)), (-2, 2.6, dict(tall=1.1)), (20, 2.4, dict(tall=1.1))])
+        self.assertFalse(street.found)
+        self.assertTrue(locks)
+        self.assertAlmostEqual(street.pitch, 0, delta=1.5)
 
     def test_first_walk_to_a_patrol_point_uses_the_measurement(self):
         street = Street(wolf(SPOTS[0]))
@@ -931,7 +1171,7 @@ class FlowTests(Records):
                     run.alarmed = lambda frame: len(jumps) == 2 or street.now > 12
                     run.approach_by_mark(12)
                 else:
-                    street.ring = lambda: Ring(RED, FAR, wrap(-street.yaw))
+                    run.ring = lambda frame: Ring(RED, FAR, wrap(-street.yaw))
                     run.follow(RED, lambda frame, ring: street.now >= 8)
             self.assertEqual(len(jumps), 2, phase)
             self.assertLess(jumps[0]-walking[0], 3.3, phase)
@@ -957,7 +1197,7 @@ class FlowTests(Records):
         with stage(street) as native:
             run = self.hunter(street, native)
             run.face = lambda color: None
-            street.ring = lambda: Ring(RED, FAR, wrap(-street.yaw))
+            run.ring = lambda frame: Ring(RED, FAR, wrap(-street.yaw))
             run.follow(RED, lambda frame, ring: street.now >= 9)
         self.assertEqual(street.yaw, 0)
         self.assertNotIn('space', street.log)
@@ -1257,7 +1497,7 @@ class FlowTests(Records):
     # ---- 领奖 ----
     def test_other_things_under_the_gold_ring_are_picked_up_on_the_way(self):
         street = Street(wolf(SPOTS[0]))
-        street.things = [(SPOTS[0].x+4, SPOTS[0].y+3)]
+        street.things = [(SPOTS[0].x+8, SPOTS[0].y+8)]
         self.assertEqual(self.play(street, **{hunt.CLAIMS: 1}), end('已领到设定的次数', 1, 1, 1, 1))
         self.assertEqual((street.log.count('f'), street.trips), (2, 242))
 

@@ -1,20 +1,21 @@
-"""自动刷狼人：照「侦破高危人员」的地图一个巡逻点接一个走，小地图外圈变红就追到跟前，按住右键把那个方向的人挨个看过去，
-对上了就揭发、打完，再按设置领奖励，然后去下一个巡逻点。
+"""自动刷狼人：照「侦破高危人员」的地图一个巡逻点接一个走，小地图外圈变红就追到跟前，按住右键把附近的人一个个对过去，
+冒出红色线索的就揭发、打完，再按设置领奖励，然后去下一个巡逻点。
 
 街上藏着的有狼人、蜡尸、女妖三种，都装成路人在巡逻点附近走动，不一定在。传送落脚处对得上就照走过的路走。
 12-25 在国服实机跑过：4K 全屏和 2K 窗口里揭发并打完八个，4K 下领奖两次；1080p 窗口和夜里还没有跑过。"""
 from dataclasses import dataclass
-from math import dist, inf, sin
+from math import dist, inf
 from time import monotonic
 
 from src.daily_flow import reward_budget, turn_rate
 from src.daily_flow.contracts import ActionPlan
 from src.daily_flow.key_runtime import hold_keys
-from src.daily_flow.modules import bounty_ui as ui, combat, fight_icon, street_map, street_ui
+from src.daily_flow.modules import bounty_ui as ui, combat, fight_icon, people, street_map, street_ui
 from src.daily_flow.modules.bounty import AGAIN, FIGHT, FIGHT_LOST, BountyRun
 from src.daily_flow.modules.marker_vision import PATROL, Stillness, find_marker
 from src.daily_flow.modules.marker_walk import ARRIVED, LAND, SLANT, Eyes, Limits, Sight, Walker, walk_to, wrap
 from src.daily_flow.modules.reward_types import HOME, MENU
+from src.daily_flow.modules.street_aim import SHOWN, Aim
 from src.daily_flow.modules.street_ground import Ground
 from src.daily_flow.modules.street_routes import Route
 from src.daily_flow.modules.street_ui import SPOTS
@@ -44,12 +45,17 @@ STRAIGHT, SHARP, LOST, CLOSE = 4, 45, 3., 20.   # 差不到这么多度就不转
 STUCK, ASIDE = 1., 80       # 按着 W 而画面不动，这么多秒算被挡住；被挡住、走回来以后都转这么多度，换个方向
 ABOUT = {FAR: 14, NEAR: 5, BESIDE: 2}       # 尖角只分远近两档，走路时各按这么多米算
 KEEP, CHASE = 3., 45.       # 外圈暂时看不出方向（漏读一张，或人走出了范围），还照原来的方向走这么多秒；最多追多少秒
+DOUBT = 1.                  # 小尖角一伸一缩，压在红叶上更难认，没认出来就像是人在身边。刚才还不在七米以内的，连着看这么多秒都没有尖角才信
 TRIES = 3                   # 一次没对上人，最多重新靠近、观察几次
-BACK_OFF = .6               # 贴得太近看不出方向时往后退几秒
-SWEEP = 10, 7, 9.           # 镜头在人的右后方，准星落在人身上时尖角约指右 6～15 度：在 10±7 度之间扫 9 秒
+CLOSER = 1.2                # 人在走，不一定追得到身边：离得近了再追这么多秒，也停下来看
 PACE = .45                  # 隔这么多秒才转下一下：一下约 .35 秒才转完。12-25 实机隔 .1 秒连着转，叠起来又被放大（见 turn_rate），5 度转成 60 度
-LOCKED, READY = 6., .5      # 对上后最多等多少秒「揭发」：可疑的人约 4 秒就出现，普通人一直不出现；出现后再等一下才按
-CLOSED = 2.                 # 按着右键点了「揭发」，最多等多少秒看它消失
+LOOK, RISE, BLIND = 12., .1, 1.     # 一次最多看多少秒，超过就走近再看；准星出现后多少秒镜头才停稳；准星和徽记最多多少秒认不出来
+SWAY = .15                  # 松开右键转向下一个人，多少秒以后再按
+ZOOM = .3                   # 松开右键以后，镜头多少秒才退回去；没退完就比两张画面，转角会算错
+TEAR, PART = 35, .5         # 按着右键一下转开这么多度，对上的人就松开了（12-26 实机转 40 度，七次都行）；最多要等多少秒
+LOCKED = 6.                 # 对上后最多等多少秒「揭发」：伪装者约 4 秒就出现
+STRIKE, CLOSED = .3, 2.     # 「揭发」一出现就按，还在就隔这么多秒再按：晚半秒他可能又走开了；最多按多少秒
+FADE = .3                   # 刚出现时一闪一闪的，这么多秒都没有才算点成了
 CHANGE, REVEAL = 3., 15     # 揭发后这么多秒内换成战斗形态，还看得到大世界的小地图；最多等多少秒开打
 
 
@@ -105,8 +111,9 @@ class HuntRun(BountyRun):
         self.claimed, self.poor = [], False
         self.short = ''                     # 共享额度或预留不够再领一次的原因
         self.met, self.wary = 0, False      # 在这个巡逻点追过几次；正在走路找人，有敌人扑上来要停下
+        self.near, self.bare = False, None  # 上次看到尖角时人在不在七米以内；从那以后，什么时候起一直没有尖角
         self.sure = None                    # 转角核对过没有：None 还没有，False 是两张画面比不出来，照原来的比例转
-        self.aim_factor, self.aimed = 1., []        # 按住右键时，同样的移动量转的是平时的几倍；最近几次转了多少、尖角变了多少
+        self.aim = Aim()                    # 按住右键以后准星怎么走
         self.panel = None                   # 能揭发时的画面，右侧写着他是哪一种
         self.departure = self.patrol = None     # 刚传送去哪个点；找人时接着走的路线和地面
 
@@ -204,8 +211,17 @@ class HuntRun(BountyRun):
         return False
 
     # ---- 找人 ----
+    def ring(self, frame):
+        """小地图外圈现在的样子。刚才还在远处，忽然没有了尖角，先当作没看清他在哪：人不会一下子就到身边。"""
+        ring, now = read_ring(frame), monotonic()
+        if ring and ring.reach != BESIDE:
+            self.near, self.bare = ring.reach == NEAR, None
+        elif ring:
+            self.bare = self.bare or now
+        return Ring(RED) if ring == Ring(RED, BESIDE) and not self.near and now-self.bare < DOUBT else ring
+
     def alarmed(self, frame):
-        ring = read_ring(frame)
+        ring = self.ring(frame)
         return ring is not None and ring.color == RED
 
     def marked(self, frame):
@@ -290,7 +306,7 @@ class HuntRun(BountyRun):
             lost = not self.walkable(frame)
             if searching and not lost:
                 # 找人时巡逻标记会消失，仍要看清外圈。
-                ring = read_ring(frame)
+                ring = self.ring(frame)
                 lost = ring is None
             if lost:
                 way.landing = None             # 先松键。一张认不出不算数，外面再等两秒看看
@@ -369,7 +385,7 @@ class HuntRun(BountyRun):
         look()
         while result is inf:
             if lost:
-                if not self.wait(lambda f: self.walkable(f) and (not searching or read_ring(f) is not None), 2):
+                if not self.wait(lambda f: self.walkable(f) and (not searching or self.ring(f) is not None), 2):
                     if searching and self.wait(self.walkable, 0):
                         return None             # 只是外圈一直认不出，换个找法
                     raise RuntimeError('没有确认能自由走动的大世界画面，已停下')
@@ -575,13 +591,13 @@ class HuntRun(BountyRun):
         self.native.activity_keys(('w',), seconds, self.guard, release_when=halt)
         return blocked
 
-    def face(self, color=RED, offset=0):
-        """转到外圈尖角所指的方向，让它落在正前方右边 offset 度，返回转之前的外圈。"""
+    def face(self, color=RED):
+        """转到外圈尖角所指的方向。"""
         self.check_turn()       # 要核对就在看外圈之前，免得量完人已经走开
-        ring = next(filter(None, (read_ring(self.frame()) for _ in range(4))), None)    # 偶尔一张认不出，多看几张
-        if ring and ring.color == color and ring.angle is not None:
-            self.turn(ring.angle-offset)
-        return ring
+        looks = (self.ring(self.frame()) for _ in range(4))     # 偶尔一张认不出，多看几张
+        ring = next((ring for ring in looks if ring and ring.angle is not None), None)
+        if ring and ring.color == color:
+            self.turn(ring.angle)
 
     def follow(self, color, there):
         """照外圈的尖角走过去，there(画面, 外圈) 说到了就停，返回走路的结果。"""
@@ -591,8 +607,8 @@ class HuntRun(BountyRun):
         def see():
             nonlocal count, ring, seen
             frame, now, count = self.frame(), monotonic(), count+1
-            found = read_ring(frame)
-            if found and found.color == color:
+            found = self.ring(frame)
+            if found and found.color == color and found.reach:
                 ring, seen = found, now
             else:
                 ring = Ring(color, ring.reach) if ring and now-seen <= KEEP else None
@@ -605,7 +621,14 @@ class HuntRun(BountyRun):
         """追到跟前，揭发，打完，领奖励。没抓到返回 False。"""
         for _ in range(TRIES):
             self.say('外圈变红，追过去')
-            if self.follow(RED, lambda frame, ring: ring is not None and ring.reach != FAR).action != ARRIVED:
+            near = None
+
+            def close(frame, ring):
+                """走到身边再看：游戏只认约 4 米以内的人，外圈却只分得出七米和三米。"""
+                nonlocal near
+                near = None if ring is None or ring.reach == FAR else near or monotonic()
+                return near is not None and (ring.reach == BESIDE or monotonic()-near >= CLOSER)
+            if self.follow(RED, close).action != ARRIVED:
                 return False
             if self.expose():
                 self.fight(spot)
@@ -620,71 +643,88 @@ class HuntRun(BountyRun):
         return False
 
     def expose(self):
-        """按住右键，准星在尖角所指的方向左右扫：路人对不上，对上的就是伪装者。出现「揭发」后按左键。
-        开打了返回 True；没对上人、没等到「揭发」时返回 False。"""
-        ring = self.face(offset=SWEEP[0])
-        if ring and ring.reach == BESIDE:       # 贴得太近，看不出方向
-            self.native.activity_keys(('s',), BACK_OFF, self.guard, release_when=lambda: False)
-            ring = self.face(offset=SWEEP[0])
-        if not ring or ring.angle is None:
-            return False
+        """按住右键，把附近的人一个个对过去，找出伪装者揭发。开打了返回 True；没找到、没等到「揭发」时返回 False。"""
         self.say('按住右键看是谁')
-        press = combat._controller(self.native, self.guard)
-        begin = turned = monotonic()
-        locked = ready = struck = previous = None
-        self.aimed = []
+        self.aim.begin(self.ring(self.frame()))
+        until = monotonic()+LOOK
+        while not self.aim.over and monotonic() < until:
+            if self.observe(until):
+                return self.provoke()
+        self.task.sleep(ZOOM)
+        if down := self.aim.level(aiming=False):        # 对着最后一个人松开的，还没有转平
+            self.native.view_turn(0, self.guard, down=down)
+        return False
+
+    def observe(self, until):
+        """按住右键，准星朝着附近的人一个个转过去，离得还远就按着右键朝他走。对上的是伪装者，就等「揭发」出现后按左键，返回 True；
+        是普通人就转开看下一个，转得少甩不开他，先松开右键再转。没有人可看了、到时间了也松开。都返回 False。"""
+        aim, press, seen, away = self.aim, combat._controller(self.native, self.guard), monotonic(), 0
+        raised = locked = ready = shown = struck = leaving = parted = None
+        walking = done = False
 
         def scan():
-            """看一张画面，说可以松开右键没有。对上人时不转，又丢了就接着扫。同一张画面里既对着人又写着「揭发」才按左键。"""
-            nonlocal begin, turned, locked, ready, struck, previous
-            frame, now = self.frame(), monotonic()
-            aligned = watching(frame) == LOCK
-            ready = (ready or now) if aligned and can_expose(frame) else None
-            self.panel = frame if ready else self.panel
-            if struck:
-                return not ready or now-struck >= CLOSED
-            if ready:
-                if now-ready >= READY:
+            """看一张画面，说可以松开右键没有。同一张画面里既对着人又写着「揭发」才按左键。"""
+            nonlocal seen, away, raised, locked, ready, shown, struck, leaving, parted
+            now, frame = monotonic(), self.frame()
+            state = watching(frame)
+            if state == LOCK and can_expose(frame):
+                self.panel, ready, shown = frame, ready or now, now
+                if not struck or now-struck >= STRIKE:
                     hold_keys(press, ('left',), .08, self.guard)
                     struck = now
+                return now-ready >= CLOSED
+            if struck:
+                ready = None
+                return now-shown >= FADE
+            if leaving:
+                return now-leaving >= SHOWN
+            if state is None:           # 刚按下还没有准星；刚对上人时，准星和徽记也会有一下认不出来
+                return now-seen >= BLIND
+            seen, raised = now, raised or now
+            if state == LOCK:
+                if parted and now-parted < PART:        # 刚转开，还没松开他
+                    return False
+                if not locked:
+                    locked = now
+                    aim.lock(frame, now)
+                who = aim.judge(frame)
+                if who != PLAIN and now-locked < LOCKED:
+                    return False
+                self.say('这个是普通人，看下一个' if who == PLAIN else '没等到「揭发」，看下一个')
+                right = aim.drop(now)
+                if parted or min(abs(right), aim.most[0]) < TEAR:
+                    away = aim.turn(right, 0, now, aiming=False)[0]
+                    return True
+                self.native.view_turn(aim.turn(right, 0, now)[0], self.guard, observing=True)
+                parted, locked = now, None
                 return False
-            if aligned:
-                previous = None
-                locked = locked or now
-                return now-locked >= LOCKED
-            if locked:
-                locked, begin = None, now
-            ring = read_ring(frame)         # 对着人的时候小地图不显示，认不出外圈就不转
-            if ring and ring.angle is not None:
-                if now-turned >= PACE:
-                    if previous and now-previous[0] >= .3:
-                        self.learn_aim(previous[2], wrap(previous[1]-ring.angle))
-                    step = .8*wrap(ring.angle-SWEEP[0]-SWEEP[1]*sin(now-begin))
-                    if len(self.aimed) < 3:         # 头两下转小一点，倍数还没有核对过
-                        step = max(-12., min(12., step))
-                    units = max(-20000, min(20000, turn_rate.TURN.units(step/self.aim_factor)))
-                    if units:
-                        self.native.view_turn(units, self.guard, observing=True)
-                    turned, previous = now, (now, ring.angle, units*turn_rate.TURN.value)
-                elif not previous:                  # 刚按下还没转，这段时间尖角的变化都是人自己走出来的
-                    previous = now, ring.angle, 0.
-            return now-begin >= SWEEP[2]
-        hold_keys(press, ('right',), 2*SWEEP[2]+LOCKED, self.guard, scan)
+            locked = parted = None
+            if now-raised < RISE:
+                return False
+            move = aim.step(frame, self.ring(frame), now)
+            aim.over = aim.over or now >= until
+            if aim.over:                # 先把往下转的转回来
+                leaving, move, aim.walk = now, (0, aim.level()), False
+            if move and any(move):
+                self.native.view_turn(move[0], self.guard, observing=True, down=move[1])
+            return False
+
+        def look():
+            """看一张画面；离得还远，就按着 W 一边走一边看。"""
+            nonlocal walking, done
+            done = done or scan()
+            if aim.walk and not (walking or done):
+                walking = True
+                hold_keys(press, ('w',), LOOK, self.guard, lambda: look() or not aim.walk)
+                walking = False
+            return done
+        hold_keys(press, ('right',), 2*LOOK+LOCKED, self.guard, look)
         if struck and ready:        # 按着右键点没有反应，就松开马上再点一次：12-23 成功的那次是这样点的
             hold_keys(press, ('left',), .08, self.guard)
-        return bool(struck and self.provoke())
-
-    def learn_aim(self, turned, moved):
-        """观察瞄准有自己的灵敏度，先当它和平时一样。人自己也在走，尖角每次都会多变一点，只看一次会算错：
-        和转得最不一样的那次相减，差得明显才改。往小里改会让下一下转得更多，要转得够多才算数。"""
-        self.aimed = [*self.aimed[-3:], (turned, moved)]
-        other = max(self.aimed, key=lambda one: abs(one[0]-turned))
-        more, seen = turned-other[0], moved-other[1]
-        if abs(more) < 2 or abs(seen-self.aim_factor*more) < 6:
-            return
-        times = seen/more
-        if times > self.aim_factor or times > .1 and abs(more) >= 12:
-            self.aim_factor = min(9., times)
+        if away:
+            self.native.view_turn(away, self.guard)
+            self.task.sleep(SWAY)
+        return bool(struck)
 
     def provoke(self):
         """揭发以后有的自己现形动手，有的接着走路，几秒没人打他这场就散了：红标锁在正中就打，逼他现形。没打起来返回 False。"""
@@ -856,6 +896,7 @@ class HuntRun(BountyRun):
         """做到设定的上限，或把巡逻点走完一圈。返回本次的结果说明。"""
         plan, tour, checked = self.plan, None, -1
         self.task.info_set('当前模块', self.NAME)       # 日志小窗的标题
+        people.load()                   # 头一次要约一秒，别等到人在跟前才读
         self.home()                     # 查完操作模式停在主菜单上
         while True:
             if plan.limit and len(self.done) >= plan.limit:

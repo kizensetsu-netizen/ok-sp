@@ -10,8 +10,8 @@ def check_run(keys, seconds, release_when):
         raise RuntimeError('不支持的操作')
 
 
-def check_view_turn(units, size):
-    if type(units) is not int or not 0 < abs(units) <= 20000 or not supported_size(size):
+def check_view_turn(units, size, down=0):
+    if not all(type(part) is int and abs(part) <= 20000 for part in (units, down)) or not (units or down) or not supported_size(size):
         raise RuntimeError('视角转动量或尺寸不明')
 
 
