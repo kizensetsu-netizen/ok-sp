@@ -2,6 +2,7 @@
 from dataclasses import dataclass, replace
 from decimal import Decimal
 import re
+from time import monotonic
 
 from src.daily_flow import reward_budget
 from src.daily_flow.contracts import ActionPlan
@@ -15,8 +16,8 @@ COST = 5            # 每份奖励的空闲行程。「领取次数」按份数�
 AMOUNT = 5000       # 每份道具数量
 # #230 的 1920×1080 画面，减号中心 (795, 524)。只允许在按钮中心落点。
 MINUS_AREA = (792, 521, 799, 528)
-# 提交前标价或行程读数短暂缺失时，最多再取几帧新画面复读（#66）。只在未发送领奖前使用。
-REREADS = 3
+STABLE_SECONDS = 5  # 结算淡入时只看新画面，慢机器每张约需 0.4 秒。
+REREADS = 3         # 写记录后，点击前复核缺失读数的次数上限。
 # 从首次读数到核验回执之间，允许空闲行程自然恢复的点数。
 REGEN = 1
 # 到账页的道具数量、金币图标和免费退出按钮。
@@ -32,6 +33,7 @@ OUTCOMES = ('竞秘失败', '竞秘胜利', '竞秘成功')
 REASONS = {
     'unauthorised': '未开启红藤领奖或本轮行程上限不足',
     'round_win': '当前是回合胜利，不是整局结算',
+    'notice': '出现确认提示，请手动核对',
     'unstable': '整局结算未稳定',
     'energy': '空闲行程不足 5 点',
     'price': '标价与份数不符，每份 5 点',
@@ -45,7 +47,7 @@ REASONS = {
     'no_minus': '需要先减少份数，但未确认减号按钮',
     'adjust': '调整份数后读数不符',
 }
-# 仅这几类在提交前复读新帧；其余原因当帧即停。
+# 写记录后只复读缺失的数字。结算未稳定只在写记录前等待。
 TRANSIENT = ('price_missing', 'energy_missing', 'page_missing')
 
 
@@ -131,10 +133,9 @@ def _page_doubt(frame, task, preview):
     return None
 
 
-def _preview_reason(frame, task, quantity, read):
-    """只读诊断：新版两按钮预览未通过时，区分多份预览、标价不符、读数缺失。"""
+def _preview_reason(quantity, fee):
+    """只读诊断：奖励预览未通过时，区分多份预览、标价不符、读数缺失。"""
     from src.daily_flow.modules.vine_skip import parse_preview
-    fee = ''.join(read(frame, task, 1140, 907, 1295, 957))
     preview = parse_preview(quantity, fee)
     seen = str(preview)
     if preview.selected and preview.selected > 1:
@@ -176,6 +177,7 @@ def _seen_amount(frame, task, hit):
 
 def share_minus(frame):
     """在已核验的多份预览上确认亮色圆环和唯一横线。拒绝灰色、加号和遮挡。"""
+    import cv2
     import numpy as np
 
     if not isinstance(frame, np.ndarray) or frame.shape != (1080, 1920, 3):
@@ -185,7 +187,9 @@ def share_minus(frame):
     radius = np.hypot(x, y)
     brightness = patch.min(axis=2)
     # 圆环半径约 22，每个象限都应有连续可见的边。
-    ring = (brightness >= 105) & (radius >= 20) & (radius <= 24)
+    # 4K 缩放会柔化细圆环，只对环边锐化，横线仍用原图核对。
+    edge = cv2.addWeighted(brightness, 1.5, cv2.GaussianBlur(brightness, (3, 3), 0), -.5, 0)
+    ring = (edge >= 105) & (radius >= 20) & (radius <= 24)
     if any(part.sum() < 22 for part in (ring[:27, :27], ring[:27, 28:], ring[28:, :27], ring[28:, 28:])):
         return None
     bar = (brightness >= 135) & (radius < 19)
@@ -217,6 +221,8 @@ def _read_page(frame, task, hit, why, many):
 
     if frame is None or frame.shape[:2] != (1080, 1920):
         return miss('unknown')
+    if hit('vine_notice', 870, 355, 1050, 469, threshold=.86):
+        return miss('notice')
     if not hit('vine_items', 837, 353, 1082, 465, threshold=.84):
         return miss(_round_win(hit) if why is not None else 'unknown')
     title = _read(frame, task, 880, 175, 1048, 225)
@@ -232,8 +238,13 @@ def _read_page(frame, task, hit, why, many):
     cost = hit('vine_cost', 1200, 891, 1410, 967)
     preview = hit('vine_reward_preview', 886, 651, 1034, 757, threshold=.88)
     coin = hit('vine_reward_coin', *COIN_BOX, threshold=.88)
+    from src.daily_flow.modules.vine_skip import FEE, QUANTITY, THREE_FEE, parse_preview, result_action, three_buttons
     reason = None
-    if claim and cost and preview and not coin:
+    win = not coin and not failed and energy >= COST
+    quantity = ''.join(_read(frame, task, *QUANTITY)) if win else ''
+    three = win and three_buttons(frame)
+    # 有份数的胜利页即使只选了 1 份，也不能靠旧版 5000 道具模板跳过复核。
+    if claim and cost and preview and not coin and not quantity and not three:
         if energy < COST:
             reason = 'energy'
         elif not (hit('vine_exit', 536, 946, 714, 1031)
@@ -251,23 +262,18 @@ def _read_page(frame, task, hit, why, many):
                 if amount == (str(AMOUNT),):
                     return Reward('ready', title[0], energy, claim)
                 reason = 'price' if amount else 'price_missing'
-    # 新版两按钮的胜利预览：份数、总数、标价须互相印证，整页复读不能矛盾。是否在授权内由 claim_once 判断。
-    if not coin and not failed and energy >= COST:
-        from src.daily_flow.modules.vine_skip import FEE, parse_preview, result_action
-        quantity = ''.join(_read(frame,task,899,574,1026,628))
-        if re.fullmatch(r'1/[1-9][0-9]{0,2}',quantity) and result_action(frame,task)=='skip':
-            reason = _page_doubt(frame, task, parse_preview(quantity, f'消耗:{COST}'))
+    if win:
+        action = result_action(frame, task)
+        fee = ''.join(_read(frame, task, *(THREE_FEE if three else FEE)))
+        shown = parse_preview(quantity, fee)
+        if shown.agrees and action == ('skip_exit' if three else 'skip'):
+            reason = _page_doubt(frame, task, shown)
             if reason is None:
-                return Reward('ready', title[0], energy, (1330, 989), total=int(quantity[2:]))
-        elif re.fullmatch(r'[1-9][0-9]{0,2}/[1-9][0-9]{0,2}', quantity) and not quantity.startswith('1/'):
-            shown = parse_preview(quantity, ''.join(_read(frame, task, *FEE)))
-            if shown.agrees and result_action(frame, task) == 'skip':
-                reason = _page_doubt(frame, task, shown)
-                if reason is None:
-                    minus = share_minus(frame)
-                    return Reward('ready', title[0], energy, (1330, 989), shown.selected, shown.total, minus)
+                point = (1298, 1009) if three else (1330, 989)
+                minus = share_minus(frame) if shown.selected > 1 else None
+                return Reward('ready', title[0], energy, point, shown.selected, shown.total, minus)
         if why is not None and reason is None:
-            reason = _preview_reason(frame, task, quantity, _read)
+            reason = _preview_reason(quantity, fee)
     # 到账后只剩退出和重新挑战。鼠标可能遮住重试文字，不把它当成必须点击的操作。
     if coin and not (claim or cost or preview) and hit('vine_exit_free', *EXIT_BOX):
         if _read(frame, task, 883, 371, 1040, 456) == ('获得道具',):
@@ -316,8 +322,43 @@ def _allowance(view, budget):
             f'空闲行程 {view.energy} 点')
 
 
-def _reduce(task, native, observe, check, view, goal):
-    """逐次点「－」把份数减到 goal，返回最终稳定读数；任何一步不符时返回原因代码。不涉及消费，不写待核记录。
+def _stable(task, observe, enabled, expected=None):
+    """写记录前取连续三张相同的可领画面。减号落位时只复核原读数，暂缺才重新等三张。"""
+    deadline = monotonic() + STABLE_SECONDS
+    previous, same = None, 0
+    needed = 1 if expected is not None else 3
+    reason = None
+    while monotonic() < deadline:
+        if not enabled():
+            return _unsent('unauthorised')
+        why = []
+        current = observe(why)
+        if not enabled():
+            return _unsent('unauthorised')
+        reason = _ready_reason(current, why)
+        if reason is None:
+            if expected is not None and current != expected:
+                raise RuntimeError('调整份数前读数变化，未点击')
+            same = same + 1 if current == previous else 1
+            if same == needed and monotonic() <= deadline:
+                return current
+            previous = current
+        elif reason == 'unstable' or reason in TRANSIENT:
+            previous, same, needed = None, 0, 3
+        else:
+            return _unsent(reason)
+        remaining = deadline - monotonic()
+        if remaining > 0:
+            task.sleep(min(.12, remaining))
+    return _unsent(reason or 'unstable', f'，已等待 {STABLE_SECONDS} 秒')
+
+
+class _MinusStopped(Exception):
+    """减号尚未按下，把复核失败的原因交还给领奖流程。"""
+
+
+def _reduce(task, native, observe, check, view, goal, enabled):
+    """逐次点「－」把份数减到 goal，返回最终稳定读数、调整失败原因或未提交结果。不涉及消费，不写待核记录。
 
     每次点击前复核读数未变；点击后须在新画面上恰好少一份，标价、总数和行程都对得上，再点下一次。
     最多点 view.shares-goal 次，读到 goal 就停，不会多点。"""
@@ -329,9 +370,16 @@ def _reduce(task, native, observe, check, view, goal):
 
         def guard(now=view):
             check()
-            if isinstance(getattr(native, 'point', None), tuple) and observe() != now:
-                raise RuntimeError('调整份数前读数变化，未点击')
-        native.click_client('vine_minus', view.minus, guard)
+            if not enabled():
+                raise _MinusStopped(_unsent('unauthorised'))
+            if isinstance(getattr(native, 'point', None), tuple):
+                result = _stable(task, observe, enabled, now)
+                if isinstance(result, Claim):
+                    raise _MinusStopped(result)
+        try:
+            native.click_client('vine_minus', view.minus, guard)
+        except _MinusStopped as stopped:
+            return stopped.args[0]
         # 减到单份后减号可能置灰，仍须核对原总数。
         wanted = (replace(view, shares=view.shares-1) if view.shares > 2
                   else replace(view, shares=1, minus=None))
@@ -427,34 +475,9 @@ def claim_once(task, native, lease, journal, read, guard, budget) -> int:
     if not enabled():
         return _unsent('unauthorised')
     journal.assert_clear()
-    # 提交前：首个可领读数再经两帧新画面复核。标价或行程读数短暂缺失时整段重来，
-    # 只取新帧，合计最多重读 REREADS 次；恢复后须与首次可领读数完全相同。
-    before = None
-    misses = 0
-    while True:
-        why = []
-        current = observe(why)
-        reason = _ready_reason(current, why)
-        if reason is None and before is not None and current != before:
-            reason = 'unstable'
-        if reason is None:
-            before = current
-            task.sleep(.12)
-            for _ in range(2):
-                why = []
-                again = observe(why)
-                if again != before:
-                    code = why[-1] if again is None and why else None
-                    reason = code if code in TRANSIENT else 'unstable'
-                    break
-        if reason is None:
-            break
-        if reason not in TRANSIENT:
-            return _unsent(reason)
-        if misses >= REREADS:
-            return _unsent(reason, f'，已重读 {REREADS} 次新画面仍未恢复')
-        misses += 1
-        task.sleep(.12)
+    before = _stable(task, observe, enabled)
+    if isinstance(before, Claim):
+        return before
     shared = reward_budget.shared_resource(task, 'idle_trip')
     available = budget if shared is None else shared.available(balance=before.energy, authorized=budget)
     if shared is not None and available < COST:
@@ -469,7 +492,9 @@ def claim_once(task, native, lease, journal, read, guard, budget) -> int:
         note = f'{_allowance(before, budget)}，应减到 {goal} 份'
         if not enabled(goal):
             return _unsent('unauthorised')
-        adjusted = _reduce(task, native, observe, check, before, goal)
+        adjusted = _reduce(task, native, observe, check, before, goal, enabled)
+        if isinstance(adjusted, Claim):
+            return adjusted
         if not isinstance(adjusted, Reward):
             return _unsent(Reason(adjusted, note))
         before = adjusted

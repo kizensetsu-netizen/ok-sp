@@ -6,7 +6,8 @@
 - 任务卡：#143
 - 优先级：P0
 - 目标：玩家遇到「存在未核验记录」时，能直接知道是哪笔操作、影响哪些任务、怎样恢复。先尝试只读核实，证据不足时允许玩家在游戏中核对后逐笔归档；无需翻日志、删文件或重装
-- 分支：feat/pending-recovery-143
+- 分支：feat/pending-recovery-143（#153，已合入）；fix/recheck-pending-143（重启后核对足迹礼盒）
+- 当前范围（2026-12-27 卡面）：按模块列出可用回执，优先补重启后只读核对同一笔操作的路径。首批只做足迹礼盒，不含花费资源的操作
 - 执行者（负责 HANDOFF.md）：yyan160
 - 文件边界：
   - 复用 src/overview.py、src/preview.py、src/daily_flow/journal.py、journal_parse.py、任务结果展示及各模块的待核验拦截点

@@ -213,6 +213,32 @@ class NetworkTests(unittest.TestCase):
                         self.assertFalse(journal.for_module('vine').has_pending())
                     self.assertEqual([msg for _, msg in g.infos].count(WAIT), 1)
 
+    def test_reconnect_during_unsteady_reward_restarts_the_comparison(self):
+        from src.daily_flow.modules import vine_reward
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            journal = ActionJournal(root/'pending.json', root/'estate.txt')
+            game = Settlement(journal, [*START, preview('1/8', '消耗:5'), received(235)], **PAY)
+            read = vine_reward.read_reward
+            checks = []
+
+            def reward(frame, task, hit, **kwargs):
+                if kwargs.get('why') is not None and game.native.point is None:
+                    checks.append(len(game.claims))
+                    if len(checks) == 2:
+                        kwargs['why'].append('unstable')
+                        return None
+                return read(frame, task, hit, **kwargs)
+
+            with self.interrupt_read(game, lambda: len(checks) == 3, 8), \
+                    patch.object(vine_reward, 'read_reward', new=reward):
+                game.play()
+            self.assertIn(('网络', '已恢复，重新核对画面'), game.infos)
+            self.assertEqual(checks, [1]*4 + [2]*3)
+            self.assertEqual(game.keys, START + ['vine_claim'])
+            self.assertIn('已核验领取 1/1', game.result)
+            self.assertFalse(journal.for_module('vine').has_pending())
+
     def test_timeout_after_claim_keeps_the_record(self):
         with TemporaryDirectory() as folder:
             root = Path(folder)

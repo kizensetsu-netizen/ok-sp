@@ -258,6 +258,19 @@ class NewGameCase(unittest.TestCase):
 
 
 class EntryPathTests(NewGameCase):
+    def test_grey_refresh_still_buys_and_enters_the_next_round(self):
+        game = Game(self.journal, ['shop', 'round'], shops=['ok'])
+
+        def ocr(frame, **kwargs):
+            return [NS(name='12'), NS(name='更换')] if frame.shape[:2] == (92, 374) else []
+
+        game.task.ocr = ocr
+        with patch.dict(SHOP, refresh=.723):
+            self.assertIn('确认提示', game.run())
+        self.assertEqual(game.inputs, [('shop', 'vine_upgrade'), ('shop', 'activity_shop'),
+                                       ('round', 'activity_round')])
+        self.assertFalse(self.path.exists())
+
     def test_role_page_start_archives_then_shops(self):
         record = self.leave_record()
         self.assert_archived(self.play(['challenge', 'stage', *GAME], shops=['ok']), record)

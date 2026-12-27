@@ -2,6 +2,7 @@
 import importlib.util
 import json
 import socket
+import sys
 import threading
 import unittest
 from types import SimpleNamespace
@@ -10,6 +11,69 @@ from unittest.mock import patch
 from src import child_session_runtime as rt
 
 AGENT = SimpleNamespace(agent_pid=1, session=2)
+
+
+class AgentWindowTests(unittest.TestCase):
+    def setUp(self):
+        from tests.test_child_session_exact_guard import FakeOKFixture, wrapper
+        from src import child_session_paths
+        fixture = self.enterContext(FakeOKFixture(None))
+        self.enterContext(patch.object(child_session_paths, 'configure'))
+        self.enterContext(patch.object(wrapper, '_manual_pressed', return_value=set()))
+        self.gui = SimpleNamespace(GetClientRect=lambda h: (0, 0, 1920, 1080), IsIconic=lambda h: False,
+                                   GetForegroundWindow=lambda: 101)
+        process = SimpleNamespace(GetWindowThreadProcessId=lambda h: (1, 88))
+        self.enterContext(patch.dict(sys.modules, win32gui=self.gui, win32process=process))
+        self.sent = []
+        self.target = dict(hwnd=101, game_pid=88, width=1920, height=1080)
+        self.dispatch_hwnd = 101
+
+        def dispatch(agent, cmd, req):
+            hwnd = self.dispatch_hwnd
+            if not hwnd:
+                return {'error': 'game window not found in the child session'}, None
+            try:
+                if cmd == 'send_key':
+                    agent.input.send_key(hwnd, 'w')
+                else:
+                    agent.input._front(hwnd)
+            except fixture.modules['ok.child_session.agent_input'].NotInFront as exc:
+                return {'error': str(exc)}, None
+            self.sent.append((cmd, hwnd))
+            return {'ok': True}, None
+
+        fixture.MainAgent.handle = dispatch
+        wrapper._install()
+        with patch.object(wrapper, '_install_guard_on_agent'):
+            self.agent = fixture.MainAgent('unused', lambda *args: None)
+        self.agent.window = SimpleNamespace(hwnd=101)
+        self.agent.input.key_up = lambda *args: self.sent.append('key_up')
+
+    def test_agent_checks_the_window_used_by_dispatch(self):
+        request = {'expected_window': self.target}
+        reply, _ = self.agent.handle('click', request)
+        self.assertIs(reply.get('window_checked'), True)
+        # 框架在派发时重新选择了另一个前台窗口。
+        for hwnd in (202, 0):
+            with self.subTest(hwnd=hwnd):
+                self.agent._ok_stop_latch = False
+                self.dispatch_hwnd = hwnd
+                self.gui.GetForegroundWindow = lambda: hwnd
+                reply, _ = self.agent.handle('send_key', request)
+                self.assertTrue(reply['error'].startswith('not sent:'))
+                self.assertEqual(self.sent, [('click', 101)])
+
+    def test_agent_refuses_missing_or_changed_window_before_dispatch(self):
+        from tests.child_agent_fakes import INPUTS
+        for cmd in INPUTS:
+            for window in (None, dict(self.target, hwnd=202), dict(self.target, game_pid=89),
+                           dict(self.target, width=1280), dict(self.target, height=720)):
+                with self.subTest(cmd=cmd, window=window):
+                    self.agent._ok_stop_latch = False
+                    reply, _ = self.agent.handle(cmd, {'expected_window': window})
+                    self.assertTrue(reply.get('error', '').startswith('not sent:'))
+                    self.assertTrue(self.agent._ok_stop_latch)
+                    self.assertFalse(self.sent)
 
 
 class Server:
