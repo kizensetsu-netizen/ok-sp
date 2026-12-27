@@ -30,6 +30,24 @@ def local_cycle(when):
     return 'cn:' + (local - timedelta(hours=5)).date().isoformat()
 
 
+def account_mark(journal, number, *, create=False):
+    """盐随本机配置保留。核对旧记录时只读，缺失或损坏都不能认作同一账号。"""
+    if not number:
+        return None
+    path = journal.path.with_name('gift.salt')
+    try:
+        if create and not path.exists():
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with path.open('xb') as file:
+                file.write(token_bytes(16))
+        salt = path.read_bytes()
+    except OSError:
+        return None
+    if len(salt) != 16:
+        return None
+    return blake2b(number.encode(), salt=salt, digest_size=12).hexdigest()
+
+
 def _account_digest(checkpoint, number, create):
     # 只记录本机可比对的摘要。旧文件缺少密钥时不能靠预览重新生成。
     key_path = Path(checkpoint).with_suffix('.key')

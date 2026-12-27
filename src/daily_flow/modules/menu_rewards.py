@@ -53,6 +53,15 @@ def _level(frame, task):
         return int(words[0].text)
 
 
+def _menu_level(crop, task):
+    # 声望数字是亮白色，背后转动的金色纹样会让 OCR 偶尔把 43 读成 843。
+    # 只压暗主菜单的底纹，保留数字的灰度边缘。履迹页使用原图。
+    import cv2
+    gray = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY)
+    digits = cv2.convertScaleAbs(cv2.subtract(gray, 110), alpha=2)
+    return _level(cv2.cvtColor(digits, cv2.COLOR_GRAY2BGR), task)
+
+
 def _arrow(hit, **side):
     """主菜单左右两侧的翻页箭头。那一页有新内容时，右上角的「新」字盖住箭头上面三分之一，就只比露出来的部分，门槛不变。"""
     place = 'menu_arrow', 214, 490, 268, 544
@@ -70,7 +79,7 @@ def read_menu(frame, task, hit, mode, first):
         return Snapshot()
     if mode == 'reputation':
         if hit('rep_entry', 914, 251, 1006, 300, threshold=.85):
-            level = _level(frame[168:257, 880:1040], task)
+            level = _menu_level(frame[168:257, 880:1040], task)
             if level:
                 return page(MENU, (Target('rep_entry', (960, 210)),), (level,))
     else:

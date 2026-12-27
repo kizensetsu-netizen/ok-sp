@@ -32,8 +32,11 @@ TURN_SEEN = 20.0        # 上方方向变化超过它才算地图在转
 STILL = 2.0             # 上方始终在正北的允许偏差
 WINDOW = 9
 ONE_ZOOM = '录像中小地图的缩放变了：请保持同一个缩放重录，或用 --start、--end 只选一段'
-NO_TURN = ('没有看到地图转动：请站着不动把镜头慢慢转一整圈，再让角色往回跑几秒。'
-           '若确知不转，也没有改过缩放，请用未确认的圆，在 run 里不加 --rotates 自行指定')
+TURN_MORE = ('请站着不动，用约 8 秒把镜头慢慢转一整圈；再按住 W 跑约 6 秒，松开；'
+             '然后依次轻点 D、S、A、W 让角色转向，每次点完等 1.5 秒')
+NO_TURN = f'没有看到地图转动：{TURN_MORE}。若确知不转，也没有改过缩放，请用未确认的圆，在 run 里不加 --rotates 自行指定'
+SPARSE_SECONDS = 1.5    # 抽满后平均相隔超过它时，转动中的画面凑不够
+CUT_SHORT = f'录像较长，抽取的 {MAX_FRAMES} 帧相隔太久，可能漏掉转动：请先用 --start、--end 只取转镜头前后共约 {MAX_FRAMES} 秒再试'
 SEE_WHOLE = '小地图看不完整：请去掉挡住它的通知或悬浮窗，或调整大致位置和范围；小地图很透明时也会这样'
 ZOOM_FRAMES = 3         # 至少几帧给出同一个别的比例，才算缩放变过
 ARROW = 0.08            # 中心总有玩家箭头：内半径至少取可用半径的这个比例
@@ -364,11 +367,13 @@ def calibrate(samples, ground, features=None):
     else:
         # 没看到转动不等于不转：转过的画面可能没对上，也可能落在抽取的画面之间，所以从不断定「不转」。
         notes['转动'] += '，不足以判断是否会转，圆心也未得到核对'
+        if len(samples) == MAX_FRAMES and samples[-1][0] - samples[0][0] > SPARSE_SECONDS * MAX_FRAMES:
+            result.missing.append(CUT_SHORT)
         if all(angle_diff(v.rotation, 0) <= STILL for v in views):
             result.missing.append(NO_TURN)
         else:
-            result.missing.append('镜头需要转更多：请站着不动，把镜头慢慢转一整圈' if turned < TURN_SEEN or len(pivots) < 3 else
-                                  '转镜头时角色须站着不动，并且转得慢一些：请重录这一步')
+            result.missing.append(f'转动太少：{TURN_MORE}' if turned < TURN_SEEN or len(pivots) < 3 else
+                                  f'转动时角色须留在原地，镜头转得慢一些：{TURN_MORE}')
     if result.complete:
         _try_locating(result, views, ground)
     return result

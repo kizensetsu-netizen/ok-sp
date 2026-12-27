@@ -247,6 +247,20 @@ class VineShopTest(unittest.TestCase):
         self.assertEqual(self.native.click_client.call_count, 2)
         self.assertFalse(self.journal.has_pending())
 
+    def test_complete_upgrade_with_unaffordable_copy_in_same_slot(self):
+        def offers(frame, task, hit, clues, **kw):
+            if clues >= 3 and self.phase == 'offer':
+                return (self.shop.Offer('同族', (15, 3), clues, (0, 222), (894, 697),
+                                        name=self.label[0], description=self.label[1]),)
+            return ()
+
+        self.extra_offers.side_effect = offers
+        result = self.run_shop(('offer', 4), ('offer', 4), ('banner', ('同族1级', '50', '6')),
+                               ('banner', ('同族2级', '65', '9')), *([('offer', 1)]*7))
+        self.assertEqual(result, {'同族': (65, 9)})
+        self.native.click_client.assert_called_once()
+        self.assertFalse(self.journal.has_pending())
+
     def test_missed_banner_and_temporary_empty_scan_continue_to_next_purchase(self):
         # 第一格从 24 扣到 21，升级动画漏读。随后几帧按钮抖动、商品暂时漏识别。
         def extra(frame, task, hit, clues, **kwargs):

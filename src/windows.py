@@ -440,7 +440,7 @@ def _start_game_device(controller, *, task=None, initial_refresh_done=False):
     from src.daily_flow.failure import redact
     from src.start_queue import paused_holder
     from pynput import keyboard
-    from src.game_start import LauncherPlay, check_launch_install, request_start
+    from src.game_start import CHECK_WINDOW, LauncherPlay, check_launch_install, request_start
     from src.log_overlay import alert
     from src.resolution import supported_size, unsupported_reason
     from src.startup_resize import (AGAIN, BLOCKED, READY, RESIZE, STARTUP_SECONDS, StartupResize, fixed, fixing,
@@ -452,6 +452,7 @@ def _start_game_device(controller, *, task=None, initial_refresh_done=False):
     lock = None
     play = None
     game_path = None
+    dispatch_error = ''
     sizing = None
     room = None  # 尺寸不受支持时窗口能放多大
     told = False  # 已在画面上方提醒过尺寸不对
@@ -503,7 +504,7 @@ def _start_game_device(controller, *, task=None, initial_refresh_done=False):
             target = _identify(match)
             room = None if sizing.requested or supported_size(target.size) else _window_room(match[0])
         except (RuntimeError, OSError, psutil.Error, pywintypes.error) as exc:
-            reason = str(exc)
+            reason = f'{exc}\n请还原游戏窗口后重试。{CHECK_WINDOW}'
             return None
         if confirmed and (target.pid, target.started, target.path) != (
                 confirmed.pid, confirmed.started, confirmed.path):
@@ -561,9 +562,14 @@ def _start_game_device(controller, *, task=None, initial_refresh_done=False):
             notify(reason)
 
     def dispatch(path, **options):
+        nonlocal dispatch_error
         if cancelled():
             return False
-        os.startfile(str(path), **options)
+        try:
+            os.startfile(str(path), **options)
+        except OSError as exc:
+            dispatch_error = str(exc)
+            return False  # 由 request_start 按启动入口提示，系统错误只记入脱敏日志
         controller._oksp_last_launch = time.monotonic()
         return True
 
@@ -582,7 +588,7 @@ def _start_game_device(controller, *, task=None, initial_refresh_done=False):
                 if not loading():
                     break
                 if time.monotonic() >= deadline:
-                    raise RuntimeError('等待文字识别超时，未运行任务。')
+                    raise RuntimeError('等待文字识别超时，未运行任务。请重启助手后再试。')
                 controller.exit_event.wait(.1)
             deadline = time.monotonic() + controller.start_timeout
         release_enforced_size(getattr(manager, 'hwnd_window', None))  # 上次开始留下的尺寸保持
@@ -721,7 +727,7 @@ def _start_game_device(controller, *, task=None, initial_refresh_done=False):
     except (RuntimeError, ValueError, OSError, psutil.Error, pywintypes.error) as exc:
         if not cancelled():
             controller.cancel_start()
-            _log(redact(str(exc)))
+            _log(redact(dispatch_error or str(exc)))
             communicate.starting_emulator.emit(True, str(exc), 0)
         return False
     finally:

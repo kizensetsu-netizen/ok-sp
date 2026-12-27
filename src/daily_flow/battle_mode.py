@@ -67,25 +67,26 @@ def classify(hit, bright_key=None, simple=None, tab_key=None, hover=False):
     return None
 
 
-def switch_mode(read, send, sleep, *, return_world=False, allow_combat=False):
-    def wait(*pages):
-        end = monotonic() + 6
-        previous = None
-        while monotonic() < end:
-            current = read()
-            if current and current[0] in pages and previous == current:
-                return current
-            previous = current
-            sleep(.10)
-        raise RuntimeError('未确认简化模式或返回页面，停止操作。请从大世界、主菜单或已开启简化模式的战斗中启动')
+def wait_page(read, sleep, *pages):
+    end = monotonic() + 6
+    previous = None
+    while monotonic() < end:
+        current = read()
+        if current and current[0] in pages and previous == current:
+            return current
+        previous = current
+        sleep(.10)
+    raise RuntimeError('未确认简化模式或返回页面，停止操作。请从大世界、主菜单或已开启简化模式的战斗中启动')
 
+
+def switch_mode(read, send, sleep, *, return_world=False, allow_combat=False, finish=None):
     def go(view, *destinations):
         if read() != view:
             raise RuntimeError('设置页面或按钮已变化，未继续点击')
         send(*view)
-        return wait(*destinations)
+        return wait_page(read, sleep, *destinations)
 
-    current = wait('world', 'menu', 'settings', 'classic', 'pick_simple', 'simple', 'fold', 'in_combat')
+    current = wait_page(read, sleep, 'world', 'menu', 'settings', 'classic', 'pick_simple', 'simple', 'fold', 'in_combat')
     if current[0] == 'in_combat':
         if not allow_combat:
             raise RuntimeError('正在战斗中，请回到大世界或主菜单后执行日常')
@@ -103,9 +104,12 @@ def switch_mode(read, send, sleep, *, return_world=False, allow_combat=False):
         current = go(current,'simple')
     if current[0] != 'simple':
         raise RuntimeError('操作模式未确认，不继续执行')
-    current = go(current, 'menu', 'world')
-    if current[0] == 'menu' and return_world:
-        go(current, 'world')
+    if finish:
+        finish(read, current)
+    else:
+        current = go(current, 'menu', 'world')
+        if current[0] == 'menu' and return_world:
+            go(current, 'world')
     return '已切换并复核简化模式' if changed else '已是简化模式'
 
 
@@ -113,8 +117,9 @@ class WorldChanged(Exception):
     """还没按 Esc，大世界画面已经变了。"""
 
 
-def ensure_simple(task, native, lease, journal, *, combat=False, from_world=None, check=None):
-    """from_world 复核首次按 Esc 前的每帧。check 检查接管，进菜单后还会收到新画面。"""
+def ensure_simple(task, native, lease, journal, *, combat=False, from_world=None, check=None, before_close=None):
+    """from_world 复核首次按 Esc 前的每帧。check 检查接管，进菜单后还会收到新画面。
+    before_close 在确认简化模式后接手设置页，负责核对其他设置并返回大世界。"""
     gate = FrameGate()
     features = task.executor.feature_set
     previous = None
@@ -131,7 +136,7 @@ def ensure_simple(task, native, lease, journal, *, combat=False, from_world=None
         if check:
             check(frame)
 
-    def read(hover=False):
+    def read(hover=False, *, recognize=None):
         guard()
         frame = gate.accept(capture(), task.executor, client_size=native.size)
         if (frame.shape[:2] != (1080,1920) or not supported_size(native.size)
@@ -140,8 +145,9 @@ def ensure_simple(task, native, lease, journal, *, combat=False, from_world=None
             raise RuntimeError('战斗设置检查中窗口绑定发生变化')
         def hit(key,x,y,r,b,threshold):
             return unique_hit(frame,features,Feature('sp_auto_'+key,(x/1920,y/1080,r/1920,b/1080)),threshold)
-        view = classify(hit, lambda: hud_key(frame, features), lambda: fight_icon.simple_mode(frame),
-                        tab_key=lambda: hud_key(frame, features, 'hud_tab'), hover=hover)
+        view = recognize(frame, hit) if recognize else classify(
+            hit, lambda: hud_key(frame, features), lambda: fight_icon.simple_mode(frame),
+            tab_key=lambda: hud_key(frame, features, 'hud_tab'), hover=hover)
         changed = from_world and previous is None and (view != ('world', None) or not from_world(frame))
         guard(frame if previous else None)
         if changed:
@@ -164,7 +170,8 @@ def ensure_simple(task, native, lease, journal, *, combat=False, from_world=None
         previous = key
         task.info_set('操作模式检查', key)
 
-    result = switch_mode(read, send, task.sleep, return_world=combat or from_world is not None, allow_combat=combat)
+    result = switch_mode(read, send, task.sleep, return_world=combat or from_world is not None,
+                         allow_combat=combat, finish=before_close)
     if not from_world:
         task.info_set('操作模式', result)
     return result

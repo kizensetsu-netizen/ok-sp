@@ -867,7 +867,7 @@ class Player:
             seen = {'标题': titled, '对手得分': goal, '继续提示': point}
             if sum(map(bool, seen.values())) == 2:
                 self._page_gap = '回合开始页', next(name for name, ok in seen.items() if not ok)
-        point = shop_page(frame, hit)
+        point = shop_page(frame, hit, task)
         if point:
             self._key = None
             return {'page': 'shop', 'click': point, 'label': '下一回合'}

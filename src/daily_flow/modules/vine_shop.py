@@ -9,11 +9,12 @@ from src.daily_flow.modules.vine_recog import template_image
 from src.daily_flow.modules.vine_rules import VALUES
 # 保留从 vine_shop 导入的商品类型和页面判断。
 from src.daily_flow.modules.vine_shop_goods import (
-    SLOTS, TITLE, Offer, shop_page, shop_ready as _shop,
+    REFRESH_TEXT, SLOTS, TITLE, Offer, buy_button, shop_page, shop_ready as _shop,
     full_notice as _full_notice, owned_count as _owned_count, read_offers as _extra_offers,
 )
 from src.daily_flow.ocr import read_region_words as _read
 from src.daily_flow.vine_engine.market import LAGER
+from src.daily_flow.window_retry import WindowTemporarilyBlocked
 
 OPTION = '使用秘密线索升级牌型'
 REFRESH_OPTION = '自动更换商品'
@@ -38,7 +39,7 @@ def _clues(frame, task):
 
 
 def _all_offers(frame, task, hit, *, include_full=False):
-    if frame is None or frame.shape[:2] != (1080, 1920) or not _shop(frame, hit):
+    if frame is None or frame.shape[:2] != (1080, 1920) or not _shop(frame, hit, task):
         return ()
     clues = _clues(frame, task)
     if clues is None or clues <= 0:
@@ -51,7 +52,7 @@ def _all_offers(frame, task, hit, *, include_full=False):
             if not hit('vine_shop_'+key, 582+x, 270+y, 941+x, 370+y):
                 continue
             price = hit('vine_shop_cost3', 786+x, 450+y, 855+x, 500+y)
-            buy = hit('vine_shop_buy', 851+x, 450+y, 938+x, 500+y)
+            buy = buy_button(frame, hit, x, y)
             if not (price and buy and abs(buy[0]-894-x) <= 5 and abs(buy[1]-475-y) <= 5
                     and abs(price[1]-buy[1]) <= 3 and 66 <= buy[0]-price[0] <= 76):
                 continue
@@ -143,7 +144,7 @@ def _shelf(frame, task, hit):
     """按格读商品名，空格是 ''，有购买按钮但名字没读出来是 None。位置对不上就整架不认。"""
     names = []
     for x, y in SLOTS:
-        buy = hit('vine_shop_buy', 851+x, 450+y, 938+x, 500+y)
+        buy = buy_button(frame, hit, x, y)
         if _empty(frame, hit, x, y):
             if buy:
                 return None
@@ -172,7 +173,7 @@ class Refresh:
 
 def _refresh_view(frame, task, hit):
     import cv2
-    if frame is None or frame.shape[:2] != (1080, 1920) or not _shop(frame, hit):
+    if frame is None or frame.shape[:2] != (1080, 1920) or not _shop(frame, hit, task):
         return None
     point = hit('vine_refresh', 612, 902, 866, 1020, threshold=.80)
     if not point or abs(point[0]-747) > 6 or abs(point[1]-968) > 5:
@@ -188,10 +189,10 @@ def _refresh_view(frame, task, hit):
         return None
     clues = _clues(frame, task)
     # 整段读到按钮文字，不能只截第一位数字。两段文字的识别顺序会变。
-    label = sorted(_read(frame, task, 615, 944, 802, 990))
+    label = sorted(_read(frame, task, *REFRESH_TEXT))
     # 鼠标移上去按钮会变亮，标价旁边的竖线也会读出来。
     price = re.fullmatch(r'([0-9])[|｜]?', label[0]) if len(label) == 2 and label[1] == '更换' else None
-    if clues is None or not price:
+    if clues is None or not price or clues < int(price[1]):
         return None
     if _extra_prompt(frame, task):
         raise RuntimeError('出现额外确认提示')
@@ -202,6 +203,16 @@ def _refresh_view(frame, task, hit):
 
 class RefreshChanged(RuntimeError):
     """移到「更换」上再看，商品、标价或余额和刚才不一样，没有点。"""
+
+
+def _leave_button(native, guard):
+    # 两列货架中间是空白。点击已发，移开时被挡或关掉更换也要继续核对这笔交易。
+    if hasattr(native, 'center_cursor'):
+        try:
+            guard()
+            native.center_cursor(0, guard)
+        except (WindowTemporarilyBlocked, RefreshChanged):
+            pass
 
 
 def _refresh(task, native, journal, sample, check, view):
@@ -237,11 +248,12 @@ def _refresh(task, native, journal, sample, check, view):
         native.click_client('vine_refresh', view.point, input_guard)
         if not token:
             raise RuntimeError('无法记录更换商品，未提交')
+        _leave_button(native, check_options)
         previous = None
         for _ in range(25):
             task.sleep(.20)
             frame, hit = sample()
-            if frame is None or frame.shape[:2] != (1080, 1920) or not _shop(frame, hit):
+            if frame is None or frame.shape[:2] != (1080, 1920) or not _shop(frame, hit, task):
                 previous = None  # 换货时货架会淡出再淡入
                 continue
             if _extra_prompt(frame, task):
@@ -303,6 +315,7 @@ def _buy_one(task, native, lease, journal, read, guard, offer, refusal_baseline,
     try:
         input_guard()
         native.click_client('vine_upgrade', offer.point, input_guard)
+        _leave_button(native, input_guard)
         old = None
         confirmed = None
         settled = False
@@ -325,7 +338,7 @@ def _buy_one(task, native, lease, journal, read, guard, offer, refusal_baseline,
                 rejected_settled = False
                 # 只等提示自行消失。未观察过的弹窗不猜确认或关闭坐标。
                 continue
-            if not _shop(frame, hit):
+            if not _shop(frame, hit, task):
                 settled = False
                 rejected_settled = False
                 value = _banner(frame, task, offer) if offer.category == 'upgrade' else None
@@ -356,7 +369,7 @@ def _buy_one(task, native, lease, journal, read, guard, offer, refusal_baseline,
                 continue
             x, y = offer.slot
             empty = _empty(frame, hit, x, y)
-            available = empty and not hit('vine_shop_buy', 851+x, 450+y, 938+x, 500+y)
+            available = empty and not buy_button(frame, hit, x, y)
             if offer.category in ('white', 'red'):
                 owned = _owned_count(frame, task, offer.category)
                 confirmed = (owned if type(offer.owned) is int and type(owned) is int
@@ -364,8 +377,12 @@ def _buy_one(task, native, lease, journal, read, guard, offer, refusal_baseline,
                 available = available and confirmed is not None
             elif not empty and confirmed and clues == expected:
                 # 同槽仍有商品时，必须看到本次完整的升级变化。
-                available = any(replace(offer, clues=expected).matches(candidate)
-                                for candidate in _all_offers(frame, task, hit))
+                if clues < offer.price:
+                    # 红价会被可买列表过滤。按付款前的预算只比对原商品，不交给选购策略。
+                    available = any(offer.matches(item) for item in _extra_offers(frame, task, hit, offer.clues))
+                else:
+                    available = any(replace(offer, clues=expected).matches(candidate)
+                                    for candidate in _all_offers(frame, task, hit))
             # 商品已消失且余额精确扣减，双帧可独立确认成交。
             if not available or clues != expected or refused:
                 settled = False
@@ -450,7 +467,8 @@ def handle_shop(task, native, lease, journal, read, guard, *, strategy=None, lev
                         return updated
                     tried_sale = True
                     balance=execute_sale(task,native,lease,journal,read,guard,offer=wanted,index=index,
-                                         held=strategy.knowers,all_offers=_all_offers,shop=_shop,
+                                         held=strategy.knowers,all_offers=_all_offers,
+                                         shop=lambda frame, hit: _shop(frame, hit, task),
                                          clues=_clues,refund=refund)
                     if balance is not None:
                         strategy.knowers.pop(index)

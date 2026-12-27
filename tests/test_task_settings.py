@@ -19,6 +19,7 @@ except ImportError:  # 负对照：旧版没有共用设置组件，用例应在
 
 ADVANCED = '高级设置'
 AUTO = '自动历练'
+MAP_LOCK = '允许自动修改小地图锁定'
 
 try:
     from src.daily_flow.modules import bounty, combat, hotel_fight, street_hunt, training_options, training_run as tr
@@ -73,8 +74,8 @@ def first_screen():
         'CoffeeTask': ['领取次数', '通关后进入下一关'],
         'VineTask': ['领取次数', '两倍速出牌'],
         'HotelTask': [hotel.LEVEL, hotel.MODE, '旅馆自动选人', '旅馆选牌策略'],
-        'BountyTask': [bounty.LIMIT, bounty.WAIT, bounty.SKIP],
-        'StreetHuntTask': [street_hunt.LIMIT, street_hunt.CLAIMS, street_hunt.WHERE],
+        'BountyTask': [bounty.LIMIT, bounty.WAIT, bounty.SKIP, MAP_LOCK],
+        'StreetHuntTask': [street_hunt.LIMIT, street_hunt.CLAIMS, street_hunt.WHERE, MAP_LOCK],
     }
 
 
@@ -347,6 +348,21 @@ class SavedConfigTests(unittest.TestCase):
                 task = self.load(name)
                 self.assertEqual(dict(task.config), task.default_config)
                 self.assertTrue(self.path(name).exists())
+
+    def test_minimap_permission_is_local_and_off_for_new_and_old_settings(self):
+        for name in ORDER:
+            with self.subTest(task=name):
+                task = self.load(name)
+                if name not in ('StreetHuntTask', 'BountyTask'):
+                    self.assertNotIn(MAP_LOCK, task.default_config)
+                    continue
+                self.assertIs(task.config.get(MAP_LOCK), False)
+                self.write(name, {'总超时（秒）': 450})
+                old = self.load(name).config
+                self.assertEqual(old['总超时（秒）'], 450)
+                self.assertIs(old.get(MAP_LOCK), False)
+                old[MAP_LOCK] = True
+                self.assertIs(self.load(name).config[MAP_LOCK], True)
 
     def test_hotel_difficulty_default_and_saved_choices(self):
         self.assertEqual(self.load('HotelTask').config['旅馆难度'], '最低')
@@ -654,6 +670,17 @@ class OffscreenFormTests(unittest.TestCase):
             combo.setCurrentIndex(index)
             self.assertEqual('X（降低档数）' in self.visible(form), options[index] == '最高-X')
             self.assertEqual(task.config['旅馆难度'], options[index])
+
+    def test_minimap_switch_and_tip_are_visible_before_expanding(self):
+        for name in ('StreetHuntTask', 'BountyTask'):
+            with self.subTest(task=name):
+                task, form = self.form(name)
+                self.assertIn(MAP_LOCK, self.visible(form))
+                row = form.config_widget_by_key[MAP_LOCK]
+                self.assertFalse(row.switch_button.isChecked())
+                self.assertIn('锁定玩家视角', task.config_description[MAP_LOCK])
+                self.assertIn('游戏会保留', task.config_description[MAP_LOCK])
+                self.assertIn('设置 → 其他 → 小地图锁定', row.toolTip())
 
     def test_tooltips_reach_rows(self):
         task, form = self.form('VineTask')
