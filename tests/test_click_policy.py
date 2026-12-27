@@ -26,6 +26,8 @@ AREAS = {
     'settings_classic': (1544, 510, 1715, 587),
     'settings_fold': (1544, 510, 1715, 587),
     'settings_pick_simple': (1550, 680, 1715, 737),
+    'settings_fixed': (1790, 181, 1860, 255),
+    'settings_pick_view': (1544, 270, 1715, 340),
     'settings_simple': (1793, 15, 1896, 111),
     'roam_entry': (501, 445, 619, 515),
     'roam_tab': (279, 201, 484, 277),

@@ -173,6 +173,25 @@ class CalibrateTest(unittest.TestCase):
         result = cal.calibrate(still[:3] + turning[:1] + north[3:15], self.ground, self.features)
         self.assertEqual((result.rotates, result.center), (None, None), result.notes)
 
+    def test_long_recording_asks_to_cut_it_to_the_turn(self):
+        """60 秒里只在第 2～10 秒转镜头：均匀抽取的画面相隔太久。不猜，请玩家截短；截短后能测出。"""
+        def shot(i):  # 每秒 5 帧；转一整圈共 40 帧，之后慢慢往前走
+            return next(crop for _, crop in recording(self.ground, start=(420 + max(0, i - 50) / 3, 330), turn=False, frames=1,
+                                                      seed=i % 20, facing=9 * min(max(i - 10, 0), 40)))
+        samples = [(1 + i / 5, shot(i)) for i in range(300)]
+        result = cal.calibrate(samples, self.ground, self.features)
+        self.assertFalse(result.complete, result.notes)
+        self.assertEqual((result.center, result.rotates), (None, None), result.notes)
+        self.assertEqual(result.missing[0], cal.CUT_SHORT)
+        result = cal.calibrate(samples[:100], self.ground, self.features)
+        self.assertIs(result.rotates, True, result.notes)
+        self.assertNotIn(cal.CUT_SHORT, result.missing)
+        for few in (samples[50:210], [(i * 2.0, crop) for i, (_, crop) in enumerate(samples[60:72])]):  # 32 秒；只有 12 帧但相隔 2 秒
+            with patch.object(cal, 'MAX_FRAMES', 30):  # 用实际的抽取数，时长上限才对得上
+                result = cal.calibrate(few, self.ground, self.features)
+            self.assertIsNone(result.rotates)
+            self.assertNotIn(cal.CUT_SHORT, result.missing)
+
     def test_too_little_turning_says_what_to_record(self):
         # 只转了 10 度：形状看得清，但圆心没有核对，只能列为未确认，并说明还要录什么。
         samples = [(1 + i / 5, next(crop for _, crop in recording(self.ground, start=(420 + 2 * i, 330), turn=False, frames=1, seed=i,
@@ -181,7 +200,7 @@ class CalibrateTest(unittest.TestCase):
         self.assertEqual((result.center, result.outer, result.inner, result.rotates, result.complete), (None,) * 4 + (False,))
         self.assertLess(abs(result.scale / 1.2 - 1), .015)
         self.assertLessEqual(hypot(result.guess[0] - 131, result.guess[1] - 112), 2.5)
-        self.assertEqual(result.missing, ['镜头需要转更多：请站着不动，把镜头慢慢转一整圈'])
+        self.assertEqual(result.missing, ['转动太少：' + cal.TURN_MORE])
         report = explore_replay.calibrated(result, (1000, 20))
         self.assertEqual((report['center'], report['rotates'], report['record_next']), ('无法判断', '无法判断', result.missing))
         self.assertIn('没有得到核对', report['unconfirmed']['note'])

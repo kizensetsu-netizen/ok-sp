@@ -404,6 +404,28 @@ class TurnTest(unittest.TestCase):
                 self.assertTrue(result.passed, result.reason)
                 self.assertLess(result.seconds, 20)
 
+    def test_after_chest_near_wall_turning_to_the_door_hides_its_mark(self):
+        """领完箱靠墙，镜头被顶近。侧看能认门，转正就被人挡住，不能反复转回同一个角度。"""
+        for room in (sim.hall('箱子靠墙，前面有桌', sim.table(0, 5, 1.1), at=(0, -.6), down=7),
+                     sim.hall('更靠墙，背对门', sim.table(0, 5, 1.1), at=(0, -.82), yaw=180, down=7),
+                     sim.hall('背对事件门', door=sim.exit_far(0, 10, '事件门'), yaw=160, down=7)):
+            with self.subTest(room.name):
+                self.rate.learn(1, sim.RATE)
+                result = sim.run(room, rate=self.rate)
+                self.assertTrue(result.passed, result.reason)
+                self.assertEqual(result.violations, 0)
+                self.assertLess(result.seconds, 20)
+
+    def test_only_two_extra_looks_before_the_first_step(self):
+        walker = hw.DoorWalker()
+        for n in range(3):
+            walker.goal = hw.Place('战斗门', (0., 8.), 0., 0.)
+            walker.doors = [walker.goal]
+            walker.turned = 45.
+            intent = walker._go(Look(1.+n, n, full=True, gates=None))
+            self.assertIsNone(walker.goal)
+            self.assertEqual(intent.action, hw.TURN if n < 2 else hw.LOOK)
+
     def test_mouse_touched_right_before_the_door(self):
         """快到门口时玩家碰了鼠标，一下转过了头，门标也出了画面：仍要走得进去。"""
         for name, down, high in (('空房间直走', 7, 1.8), ('第 2 间打完朝左看', 3, 2.21), ('门在左边 5 米', 3, 2.21)):

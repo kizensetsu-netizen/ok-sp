@@ -1133,7 +1133,7 @@ def _play(task, native, lease, journal, mode, player_cls, templates):
                     while True:
                         sample = read_frame()
                         find = matcher(sample)
-                        if shop_page(sample, find) or not wait_reconnect(sample):
+                        if shop_page(sample, find, task) or not wait_reconnect(sample):
                             return sample, find
 
                 def shop_verified():

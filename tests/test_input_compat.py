@@ -52,8 +52,11 @@ class ChildInputTests(unittest.TestCase):
 
     def test_turn_only_moves_and_recenters(self):
         self.driver.view_turn(-300, self.driver.check)
+        # 两次移动都要带上核对过的窗口
+        bound = dict(hwnd=self.driver.identity.hwnd, game_pid=self.driver.identity.pid, width=1920, height=1080)
         self.assertEqual([(cmd, args) for cmd, args in self.client.calls if cmd != 'ok_probe'],
-                         [('move_relative', dict(dx=-300, dy=0)), ('move', dict(x=960, y=540))])
+                         [('move_relative', dict(dx=-300, dy=0, expected_window=bound)),
+                          ('move', dict(x=960, y=540, expected_window=bound))])
 
 
 @unittest.skipIf(live is None, '需要 Windows 和 OK 输入库')

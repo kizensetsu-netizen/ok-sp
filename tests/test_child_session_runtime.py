@@ -86,6 +86,88 @@ def make_adapter(client=None):
 APPLIED = dict(child_session_config={'resolution': (1920, 1080)}, _active_capture=lambda: 'ChildSession')
 
 
+@unittest.skipUnless(importlib.util.find_spec("ok"), "需要 ok-script")
+class WindowBindingTests(unittest.TestCase):
+    def setUp(self):
+        self.enterContext(patch.object(rt, "_f10_pressed", return_value=False))
+        self.addCleanup(rt.INTERRUPTIONS.clear)
+
+    def test_window_changes_after_last_probe(self):
+        for field, value in (("hwnd", 202), ("game_pid", 89), ("width", 1280), ("height", 720)):
+            with self.subTest(field=field):
+                adapter, client, _ = make_adapter()
+                driver = adapter.foreground_input()
+                driver.send_key_down("w")
+                original = client.call
+
+                def call(cmd, **kwargs):
+                    if cmd == "click":
+                        client.state[field] = value
+                    return original(cmd, **kwargs)
+
+                client.call = call
+                with self.assertRaisesRegex(rt.InputNotSent, "not sent:"):
+                    driver.click_client("activity_hand", (600, 460), lambda: None)
+                self.assertEqual(client.landed, ["key_down"])
+                self.assertEqual(client.names().count("click"), 1)
+                self.assertEqual(client.calls[-1], ("key_up", {"key": "w"}))
+                self.assertNotIn("mouse_up", client.names())
+                self.assertEqual(client.state["down"], [])
+                self.assertFalse(driver.held_names())
+                client.state.update(hwnd=101, game_pid=88, width=1920, height=1080)
+                with self.assertRaises(RuntimeError):
+                    driver.send_key_down("w")
+                self.assertEqual(client.landed, ["key_down"])
+
+    def test_bound_commands_land_once_and_release_after_window_change(self):
+        adapter, client, _ = make_adapter()
+        driver = adapter.foreground_input()
+        driver.click_client("activity_hand", (600, 460), lambda: None)
+        driver.send_key("esc")
+        driver.mouse_down()
+        client.state["hwnd"] = 202
+        driver.mouse_up()
+        self.assertEqual(client.landed, ["click", "key_down", "mouse_down"])
+        self.assertEqual(client.calls[-1], ("mouse_up", {"key": "left"}))
+        self.assertEqual(client.state["down"], [])
+        self.assertEqual([kw.get("expected_window") for cmd, kw in client.calls
+                          if cmd in ("move", "click", "key_down", "mouse_down")],
+                         [dict(hwnd=101, game_pid=88, width=1920, height=1080)] * 4)
+
+    def test_old_agent_or_missing_probe_confirmation_gets_no_input(self):
+        for supported in (None, False, 1):
+            with self.subTest(supported=supported):
+                adapter, client, _ = make_adapter()
+                driver = adapter.foreground_input()
+                if supported is None:
+                    client.state.pop("window_binding", None)
+                else:
+                    client.state["window_binding"] = supported
+                with self.assertRaises(rt.InputNotSent):
+                    driver.send_key_down("w")
+                self.assertNotIn("key_down", client.names())
+
+    def test_uncertain_reply_stops_without_repeating_the_press(self):
+        for reply in ({}, {"ok": True}, {"ok": False, "window_checked": True},
+                      {"ok": True, "window_checked": 1}):
+            with self.subTest(reply=reply):
+                adapter, client, _ = make_adapter()
+                driver = adapter.foreground_input()
+                original = client.call
+
+                def call(cmd, **kwargs):
+                    result = original(cmd, **kwargs)
+                    return reply if cmd == "key_down" else result
+
+                client.call = call
+                with self.assertRaises(rt.InputUnclear):
+                    driver.send_key_down("w")
+                with self.assertRaises(rt.InputNotSent):
+                    driver.send_key_down("w")
+                self.assertEqual(client.landed, ["key_down"])
+                self.assertEqual(client.state["down"], [])
+
+
 class LauncherClient:
     """只有启动器命令的 agent 客户端；子类实现 call。"""
     def agent_info(self):
@@ -152,7 +234,7 @@ class ChildSessionRuntimeTests(unittest.TestCase):
         self.assertEqual(seen[-1], (461, 643))
         moves = [kw for cmd, kw in client.calls if cmd == "move"]
         clicks = [kw for cmd, kw in client.calls if cmd == "click"]
-        self.assertEqual(moves[-1], {"x": 461, "y": 643})
+        self.assertEqual(moves[-1], {"x": 461, "y": 643, "expected_window": client.window()})
         self.assertEqual(len(clicks), 1)
         self.assertEqual((clicks[0]["x"], clicks[0]["y"], clicks[0]["key"], clicks[0]["down_time"]), (461, 643, "left", .06))
         self.assertEqual(client.state["down"], [])
@@ -308,7 +390,9 @@ class ChildSessionRuntimeTests(unittest.TestCase):
         self.assertEqual(driver.training_turn("right", guard), "turned")
         self.assertEqual(turned(), [959, 41])
         driver.view_turn(-2400, guard)
-        self.assertEqual(client.calls[-2:], [("move_relative", {"dx": -2400, "dy": 0}), ("move", {"x": 960, "y": 540})])
+        center = {"x": 960, "y": 540, "expected_window": client.window()}
+        self.assertEqual(client.calls[-2:], [("move_relative", {"dx": -2400, "dy": 0, "expected_window": client.window()}),
+                                             ("move", center)])
         looks = iter((False, True))
         driver.run(("w", "d"), 6, guard, lambda: next(looks))
         self.assertEqual([kw["key"] for cmd, kw in client.calls if cmd == "key_down"], ["w", "d"])
@@ -318,7 +402,7 @@ class ChildSessionRuntimeTests(unittest.TestCase):
         self.assertEqual(driver.training_turn("left_far", guard), "turned")
         self.assertEqual(turned(), [-959, -959, -959, -123])
         self.assertEqual([cmd for cmd in client.names() if cmd.startswith("move")], ["move", "move_relative", "move"]*4)
-        self.assertTrue(all(kw == {"x": 960, "y": 540} for cmd, kw in client.calls if cmd == "move"))
+        self.assertTrue(all(kw == center for cmd, kw in client.calls if cmd == "move"))
         client.calls.clear()
         for field, why in (("point_clear", "covered"), ("cursor_at_point", "光标偏移"), ("cursor_on_game", "不在游戏客户区")):
             client.state[field] = False
@@ -1496,8 +1580,8 @@ class ChildInputPointerTests(unittest.TestCase):
                 driver.point = (730, 530)  # 已完成的旧目标，光标已不在那里
                 getattr(driver, cmd)(100, 200, *args)
                 i = client.names().index(cmd)
-                self.assertEqual(client.calls[i-2:i], [(name, {"x": 100, "y": 200})
-                                                       for name in ("move", "ok_probe")])
+                self.assertEqual(client.calls[i-2:i], [("move", {"x": 100, "y": 200, "expected_window": client.window()}),
+                                                       ("ok_probe", {"x": 100, "y": 200})])
 
     def test_t66_scroll_swipe_strict_target_and_cleanup(self):
         adapter, client, window = make_adapter()

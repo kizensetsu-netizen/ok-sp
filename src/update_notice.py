@@ -8,10 +8,14 @@ log = logging.getLogger('ok')
 RELEASES = 'https://github.com/Xicheng-Z/ok-sp/releases/latest'
 CERTIFICATE_FAILED = '更新网站的证书没有通过验证'
 NOT_CONNECTED = '没有连上更新网站'
+DISCONNECTED = '更新连接中断'
+PACKAGE_MISMATCH = '更新包校验失败'
 LAUNCHER_SILENT = '启动器一直没有回答'
 HELP = {
     CERTIFICATE_FAILED: '• 可能是代理、加速器或杀毒软件换掉了证书，也可能是电脑日期不对，处理后再试一次。\n',
     NOT_CONNECTED: '• 开着代理（梯子）或加速器的，先退出再试一次。平时要开代理才打得开 GitHub 的，就先打开再试。\n',
+    DISCONNECTED: '• 没有收完更新数据。等网络稳定后再试一次。\n',
+    PACKAGE_MISMATCH: '• 下载的文件不完整或内容不符，助手没有安装它。请检查网络后再点「更新」。\n',
     LAUNCHER_SILENT: '• 多半是启动器连不上 GitHub。开着代理（梯子）或加速器的，先退出再试一次。\n'
                      '• 还是这样，就把助手和启动器都退出（右下角的小图标也要退出），重新打开再试。\n',
 }
@@ -29,6 +33,11 @@ def _reason(exc):
         return CERTIFICATE_FAILED
     if 'waiting for a response from PyAppify' in text:
         return LAUNCHER_SILENT
+    # 分段下载超时后，框架会改下整包，把两次失败写在一起。
+    if 'full.zip does not match its sha256' in text:
+        return PACKAGE_MISMATCH
+    if 'IncompleteRead(' in text or 'Remote end closed connection without response' in text:
+        return DISCONNECTED
     if any(word in text for word in ('urlopen error', 'timed out', 'Failed to fetch')):
         return NOT_CONNECTED
 
@@ -147,6 +156,7 @@ def install(window):
             show_toast(window, '任务正在运行，请等任务结束后再更新。', tone='warning')
             return
         card.update_to_selected_version()
+        card._set_check_loading(card._busy)
 
     def explain(result):
         successful, reason = result

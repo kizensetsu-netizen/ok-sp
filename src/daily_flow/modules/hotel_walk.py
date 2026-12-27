@@ -196,6 +196,7 @@ class DoorWalker:
         self.wrong = None                        # 上次绕到哪个方向进门，重新找门时也记着
         self.line = None                         # 到了门口就一直朝着这个方向
         self.scan, self.moves = None, 0          # 环视：(开始时的朝向, 看过几个方向)；换过几次地方
+        self.peeks = iter((-20, -28))            # 起步前丢了门标，逐次往左多看一点，都在能核对转角的 30 度内
         self.looks, self.saw = 0, ()             # 这个方向认过几张；各样最像的有多像
         self.legs, self.vain = 0, []             # 朝门洞走过几段；走不进去的门洞在哪
         self.sight, self.lit = None, None        # 刚才看到的门洞在哪个方向；房号变的时候人在哪
@@ -654,6 +655,10 @@ class DoorWalker:
                 self.doors.remove(self.goal)
                 self.goal = self.line = self.front = None
                 self.angle, self.align = 0., False
+                # 靠墙时转正会被自己挡住。让门标露在右边，免得每次都从同一角度重找。
+                if look.here and not look.next and not self.doors and self.ran == (0., 0.):
+                    if turn := next(self.peeks, None):
+                        return self._send(TURN, '停下再认一次门标', turn)
                 return self._search(look)
         way = self.final+door                    # 门在平面上的哪个方向
         if self.front is not None and (self.align or abs(wrap(way-self.front)) < 15):
