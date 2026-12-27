@@ -53,10 +53,12 @@ def _patch(frame, x, y, r):
 
 
 def any_ultimate(frame, dx, dy):
-    """任何角色的 Q 是否可放：圆盘填满颜色、图案亮白，外面有一整圈比周围更亮的彩色光环。返回 (可放, 确认不可放)。
+    """任何角色的 Q 是否可放：圆盘填满颜色、图案亮白，外面有一整圈比周围更亮的光环。返回 (可放, 确认不可放)。
 
-    不看图案和颜色。冷却数字、没充满的细圈和大招后的第二种图案都没有光环。
-    实测六个以上角色 529 张：可放时光环比外侧亮 22 以上，不可放最多 7；4K、2K、1K 相同。"""
+    不看是什么图案。冷却数字、没充满的细圈和大招后的第二种图案都没有光环。
+    实测六个以上角色 529 张：可放时光环比外侧亮 22 以上，不可放最多 7；4K、2K、1K 相同。
+    汀思黎的光环颜色很淡，草地上几乎看不出颜色，亮到 22 就不再看颜色。
+    库拉蒂的图案线条细，纯白只有 130～210 个点，所以也看比圆盘底色亮 60 以上的点，她有 350 个以上。"""
     icon = _patch(frame, 1694+dx, 975+dy, 68)
     high, low = icon.max(2), icon.min(2)
     color = high-low
@@ -66,8 +68,9 @@ def any_ultimate(frame, dx, dy):
         return np.bincount(_SECTOR[part], image[part], 16)/np.bincount(_SECTOR[part], minlength=16)
     glow = float(np.percentile(ring(high, 43, 50)-ring(high, 61, 67), 20))
     vivid = float(np.percentile(ring(color, 43, 50), 20))
-    white = np.count_nonzero(low[_FAR < 30] > 180)
-    return glow >= 15 and vivid >= 40 and white >= 260, glow < 10 and vivid < 60
+    disc = low[_FAR < 30]
+    drawn = np.count_nonzero(disc > 180) >= 260 or np.count_nonzero(disc > np.median(disc)+60) >= 300
+    return bool(drawn and (glow >= 22 or glow >= 15 and vivid >= 40)), glow < 10 and vivid < 60
 
 
 _EIGHTHS = [(_FAR[28:109, 28:109] < 27) & (_SECTOR[28:109, 28:109]//2 == k) for k in range(8)]

@@ -19,6 +19,7 @@ from unittest.mock import Mock, patch
 
 from src import game_start
 from src.config import GAME_CLASS, GAME_EXE
+from src.daily_flow.failure import Kind, known_cause
 from tests.test_startup_resize import FULL_HD, StartHarness, np
 
 MAIN, GAME, TAPTAP, HELPER = 500, 42, 700, 800
@@ -174,6 +175,8 @@ class LauncherCase(StartHarness):
         temp = TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.folder = Path(temp.name).resolve()
+        # 按钮读不到时也不截取真实桌面。读图点击由 test_game_start 单独验证。
+        self.enterContext(patch.object(game_start, '_capture_launcher_rect', return_value=None))
         self.start_world()
 
     def start_world(self, timeout=120.0, shortcut=True):
@@ -425,17 +428,42 @@ class RegisteredLauncherTest(LauncherCase):
         self.assertEqual(self.opened, [str(launcher)])
 
     def test_log_omits_user_path_in_start_error(self):
-        self.register(NATIVE_EXE)
-        with patch.object(self.windows.os, 'startfile', side_effect=OSError(r'无法打开 C:\Users\玩家甲\Launcher.exe')), \
-             patch.object(self.windows, '_log') as log:
+        launcher = self.register(NATIVE_EXE)
+        self.on_open = Mock(side_effect=PermissionError(r'无法打开 C:\Users\玩家甲\Launcher.exe'))
+        with patch.object(self.windows, '_log') as log:
             self.assertFalse(self.start())
-        self.assertIn('玩家甲', self.error())
+        self.assert_stopped('Windows 未接受启动器请求，请从官方入口打开游戏后重试')
+        self.assertEqual(known_cause(self.error()).kind, Kind.NOT_SUBMITTED)
+        self.assertEqual(self.opened, [str(launcher)])
+        self.assertNotIn('玩家甲', self.error())
         log.assert_called_once_with('无法打开 〈本地路径〉')
 
 
 @unittest.skipIf(np is None, '需要 NumPy 与 OpenCV')
 class HandoverTest(LauncherCase):
     """卡面第一条：从各种起点走到游戏窗口，不重复拉起。"""
+
+    def test_ocr_timeout_explains_how_to_retry_before_launch(self):
+        self.ctrl.ocr_loading = lambda: True
+        self.assertFalse(self.start())
+        self.assert_stopped('等待文字识别超时.*重启助手')
+        self.assertEqual(known_cause(self.error()).kind, Kind.TIMEOUT)
+        self.assertEqual(self.opened, [])
+
+    def test_taptap_protocol_unavailable_gives_manual_start_step(self):
+        self.on_open = Mock(side_effect=OSError('没有关联的应用'))
+        self.assertFalse(self.start())
+        self.assert_stopped('TapTap 未接受启动请求，请从官方入口打开游戏后重试')
+        self.assertEqual(known_cause(self.error()).kind, Kind.NOT_SUBMITTED)
+        self.assertEqual(self.opened, [game_start.TAPTAP_URL])
+        self.lock.unlock.assert_called_once_with()
+
+    def test_minimized_game_explains_how_to_reconnect(self):
+        self.world.game_process = self.world.game_window = self.desktop.iconic = True
+        self.assertFalse(self.start())
+        self.assert_stopped('最小化。\n请还原游戏窗口')
+        self.assertEqual(known_cause(self.error()).kind, Kind.TIMEOUT)
+        self.assertEqual(self.opened, [])
 
     def test_global_custom_button_needs_unique_enabled_uia_status(self):
         for button in (Element(PLAY, 50020, 'QLabel'),
@@ -543,6 +571,8 @@ class HandoverTest(LauncherCase):
         self.world.game_process = True
         self.assertFalse(self.start())
         self.assertRegex(self.error(), '超时.*游戏进程已启动')
+        self.assertIn('连接自检', self.error())
+        self.assertEqual(known_cause(self.error()).kind, Kind.TIMEOUT)
 
     def test_late_button_is_checked_again(self):
         button = child_label('设备校验中')
@@ -639,6 +669,11 @@ class RefusalTest(LauncherCase):
                     self.start_world(timeout=20)
                     self.show(make(**options))
                     self.assert_no_click(pattern)
+
+    def test_offscreen_button_suggests_moving_the_launcher(self):
+        self.show(own_label(offscreen=True))
+        self.assert_no_click('移回屏幕内')
+        self.assertEqual(known_cause(self.error()).kind, Kind.TIMEOUT)
 
     def test_window_element_of_another_process(self):
         self.start_world(timeout=20)

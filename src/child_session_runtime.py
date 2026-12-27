@@ -201,6 +201,8 @@ class ChildInputBase:
         else:
             if self._unclear:
                 raise InputNotSent("上一次子会话输入结果不明，本驱动不再发送输入。")
+            kwargs["expected_window"] = dict(hwnd=self.identity.hwnd, game_pid=self.identity.pid,
+                                             width=self.size[0], height=self.size[1])
             try:
                 reply = _send_once(self.adapter.client, self.identity, cmd, kwargs)
                 if not isinstance(reply, dict):
@@ -210,6 +212,8 @@ class ChildInputBase:
                     raise InputNotSent(f"子会话命令 {cmd} 被拒绝: {error}")
                 if error:
                     raise InputUnclear(f"子会话命令 {cmd} 执行出错，结果不明: {error}")
+                if reply.get("ok") is not True or reply.get("window_checked") is not True:
+                    raise InputUnclear(f"子会话命令 {cmd} 结果不明，未确认窗口核对结果。")
             except InputUnclear:
                 self._unclear = cmd
                 hard_stop(UNCLEAR_INPUT)  # 迟到的操作可能落在后面的画面上，整轮不再继续
@@ -262,6 +266,8 @@ class ChildInputBase:
 
     def _validate_probe(self, probe):
         self._validate_basic(probe)
+        if probe.get("window_binding") is not True:
+            raise InputNotSent("窗口身份不匹配，未绑定游戏，未发送输入")
         if int(probe.get("session") or -1) != self.identity.session or int(probe.get("agent_pid") or 0) != self.identity.agent_pid:
             raise RuntimeError("子会话或 agent 已切换，请重启任务。")
         if (int(probe.get("hwnd") or 0) != self.identity.hwnd

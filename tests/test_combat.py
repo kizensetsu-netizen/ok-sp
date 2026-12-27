@@ -211,6 +211,28 @@ class CombatReadTests(unittest.TestCase):
         self.assertEqual(combat.any_ultimate(image, 0, 0), (False, True))
         self.assertEqual(combat.any_skill(image, 0, 0), (False, True))
 
+    def test_ready_ultimate_with_thin_lines_or_a_pale_ring(self):
+        import cv2
+        def draw(ground, ring, disc, line, spot, arc=360):
+            image = np.full((1080, 1920, 3), ground, np.uint8)
+            cv2.ellipse(image, (1694, 975), (47, 47), 0, 0, arc, ring, 8)
+            cv2.circle(image, (1694, 975), 41, disc, -1)
+            for x in (-14, 0, 14):
+                cv2.rectangle(image, (1694+x-3, 975-9), (1694+x+3, 975+9), (line,)*3, -1)
+            cv2.rectangle(image, (1694-6, 975-6), (1694+6, 975+5), (spot,)*3, -1)
+            return image
+        thin = dict(ground=(110, 110, 120), ring=(240, 220, 90), disc=(180, 160, 82), line=160, spot=250)
+        pale = dict(ground=(60, 110, 100), ring=(222, 205, 205), disc=(160, 130, 125), line=250, spot=250)
+        for look in (thin, pale):
+            with self.subTest(look=look):
+                self.assertEqual(combat.any_ultimate(draw(**look), 0, 0), (True, False))
+                # 圈没转满，或者圆盘里还没有图案，都不能按
+                self.assertFalse(combat.any_ultimate(draw(**look, arc=230), 0, 0)[0])
+                plain = dict(look, line=look['disc'][2], spot=look['disc'][2])
+                self.assertFalse(combat.any_ultimate(draw(**plain), 0, 0)[0])
+                # 整片画面一起变亮时没有光环
+                self.assertFalse(combat.any_ultimate(draw(**dict(look, ground=look['ring'])), 0, 0)[0])
+
     def test_skill_button_is_compared_with_its_key_when_the_screen_is_tinted(self):
         import cv2
         def draw(icon, letter, ground=40, ring=40, dx=0, beam=()):

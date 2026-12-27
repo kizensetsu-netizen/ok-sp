@@ -42,9 +42,15 @@
 | [百度网盘](https://pan.baidu.com/s/1Ce20s4oyqx4-xmbfmigE9A) | `fyy5` |
 | [迅雷云盘](https://pan.xunlei.com/s/VP9iDri90mIXYJtXjDNf6UObA1?pwd=idf8) | `idf8` |
 
-任选一个网盘下载 ZIP，完整解压后双击 `ok-sp.exe`。请勿直接在压缩包内运行。
-
 便携包 SHA-256 为 `ed763f6a992ccf01802f384ba680108460f98496fd6d6762bfa3411ff5fc5bc7`。
+
+### 启动便携版
+
+完整解压 ZIP 后，双击与 `data` 文件夹同级的 `ok-sp.exe`。不要在压缩包内运行，也不要单独拖出或重命名 `ok-sp.exe`。
+
+如果便携版出现「正在安装应用」（可能提示 `Failed to fetch updates for …\repo`），说明启动器没认出便携包。请关闭安装窗口，保留原目录。把整个 ZIP 重新解压到 OneDrive 不同步的本地空文件夹，再从新目录启动。
+
+原有设置和待核验记录不会自动迁移。换目录前请先在原目录核对待核验的奖励是否到账，避免重复领取。
 
 ### 其他下载方式
 

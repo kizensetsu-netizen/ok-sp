@@ -20,7 +20,7 @@ from src.daily_flow.modules.vine_skip import Preview, parse_preview
 from src.daily_flow.window_retry import WindowTemporarilyBlocked
 from tests.test_vine_redeal import Scene
 from tests.test_vine_shop_newgame import Game
-from tests.test_vine_skip import PAID, SENTENCE, Page, row
+from tests.test_vine_skip import PAID, SENTENCE, Page, draw_button, row
 
 CLAIM = vine_reward.claim_once
 NEXT = {'领取次数': 0, '通关后进入下一关': True}
@@ -163,7 +163,8 @@ class Settlement(Game):
 
     def play(self):
         self.points = []
-        with patch.object(vine_skip, 'result_action', new=vine_skip.result_action), \
+        with patch.object(vine_reward, 'monotonic', new=lambda: self.now), \
+                patch.object(vine_skip, 'result_action', new=vine_skip.result_action), \
                 patch.object(vine_skip, '_read', new=self.read), \
                 patch('src.daily_flow.ocr.read_region_words', new=self.read), \
                 patch.object(vine_reward, '_energy', new=self.energy):
@@ -221,6 +222,89 @@ class PreviewTests(unittest.TestCase):
                            (Preview(15, 15, None), '已选 15/15 份、标价未读出'),
                            (Preview(None, None, 75), '份数未读出、标价 75 点空闲行程')):
             self.assertEqual(str(seen), text)
+
+
+def replay_win(selected=9, *, fee=None, labels=('跳过并退出', '重新挑战', '领取奖励'), sentence=SENTENCE):
+    page = Page((f'{selected}/16', 959, 600), sentence, (str(selected*5000), 960, 736),
+                (f'消耗:{fee if fee is not None else selected*5}', 1298, 936),
+                *((text, x, 988) for text, x in zip(labels, (618, 960, 1297)) if text), left='', right='')
+    page.base[959:1019] = 0
+    for x in (462, 801, 1139):
+        draw_button(page.base, x, x == 1139)
+    page.energy = 48
+    page.marks = dict.fromkeys(('items', 'exit', 'again', 'reward_claim', 'reward_preview', 'cost'), .95)
+    return page
+
+
+class ReplayWinTests(SharesCase):
+    def read_page(self, page):
+        why = []
+        def hit(name, *args, **kwargs):
+            return (1306, 988) if name.removeprefix('vine_') in page.marks else None
+        with patch.object(vine_skip, '_read', new=page.read), \
+                patch('src.daily_flow.ocr.read_region_words', new=page.read), \
+                patch.object(vine_reward, '_energy', return_value=page.energy):
+            value = vine_reward.read_reward(page.base, NS(ocr=page.ocr), hit, why=why, many=True)
+        return value, why
+
+    def test_three_buttons_use_the_price_on_the_right(self):
+        for n in (9, 1, 16):
+            with self.subTest(n=n):
+                page = replay_win(n)
+                value, why = self.read_page(page)
+                self.assertEqual(why, [])
+                self.assertEqual((value.shares, value.total, value.cost, value.energy), (n, 16, n*5, 48))
+                self.assertTrue(1139 <= value.point[0] < 1458 and 959 <= value.point[1] < 1019)
+                self.assertEqual(page.action(), 'skip_exit')
+
+    def test_wrong_fee_or_whole_page_conflict(self):
+        page = replay_win(fee=40)
+        self.assertIsNone(page.action())
+        self.assertEqual(self.read_page(page), (None, ['price']))
+        page = replay_win()
+        page.ocr = replay_win(8).ocr
+        self.assertEqual(self.read_page(page), (None, ['page']))
+
+    def test_every_label_and_the_sentence_are_required_even_for_one_share(self):
+        good = ('跳过并退出', '重新挑战', '领取奖励')
+        for i in range(3):
+            for replacement in ('', good[(i+1) % 3]):
+                labels = list(good)
+                labels[i] = replacement
+                with self.subTest(labels=labels):
+                    page = replay_win(1, labels=labels)
+                    self.assertIsNone(page.action())
+                    self.assertIsNone(self.read_page(page)[0])
+        page = replay_win(1, sentence=('可能获得', 960, 645))
+        self.assertIsNone(self.read_page(page)[0])
+
+    def test_dialog_blocks_claim_and_skip(self):
+        page = replay_win()
+        self.assertEqual(page.action(), 'skip_exit')
+        page.marks['notice'] = .95
+        self.assertEqual(self.read_page(page), (None, ['notice']))
+        self.assertEqual(self.game(NEXT, page).keys, [])
+
+    def test_zero_skips_and_exits_once_then_checks_the_next_page(self):
+        for after in (['challenge', 'stage'], ['stage'], ['challenge_afu']):
+            with self.subTest(after=after):
+                game = self.game(NEXT, replay_win(), after=after)
+                self.assertEqual(game.keys, ['exit_win'] + ([] if 'challenge_afu' in after else after))
+                x, y = game.points[4][1]
+                self.assertTrue(462 <= x < 781 and 959 <= y < 1019)
+                self.assertEqual(game.claims, [])
+                self.assert_nothing_spent(game)
+
+    def test_two_allowed_reduces_nine_then_claims_once(self):
+        dial = Dial(9, 16, energy=48)
+        dial.page = lambda: replay_win(dial.selected)
+        with patch.object(vine_reward, 'share_minus', new=lambda frame: MINUS):
+            game = self.game(PAY_NEXT, dial, received(38, '10000'))
+        self.assertEqual(game.keys, ['vine_minus']*7 + ['vine_claim'])
+        x, y = game.points[-1][1]
+        self.assertTrue(1139 <= x < 1458 and 959 <= y < 1019)
+        self.assertIn('2/2', [v for k, v in game.infos if k == '已核验领取'])
+        self.assertFalse(self.journal.has_pending())
 
 
 class NoClaimTests(SharesCase):
@@ -525,7 +609,7 @@ class ClaimTests(SharesCase):
                 (('15/15', '消耗:75'), ('1/15', '消耗:5'), '整页复读与局部读数不一致',
                  '局部已选 1/15 份、标价 5 点空闲行程；整页已选 15/15 份、标价 75 点空闲行程'),
                 (('8/15', '消耗:45'), ('8/15', '消耗:40'), '整页复读与局部读数不一致', '整页已选 8/15 份、标价 45 点'),
-                ((None, None), ('1/15', '消耗:5'), '整页复读没有读清份数和标价', '已重读 3 次新画面仍未恢复'),
+                ((None, None), ('1/15', '消耗:5'), '整页复读没有读清份数和标价', '已等待 5 秒'),
                 (('8/15', None), ('8/15', '消耗:40'), '整页复读没有读清份数和标价', '整页已选 8/15 份、标价未读出')):
             with self.subTest(page=page, seen=seen):
                 game = self.game(self.claims(10), Misread(preview(*page), *seen), after=['challenge'])
@@ -672,12 +756,12 @@ class ClaimTests(SharesCase):
         self.assertIn('应减到 2 份', cause.reason)
         self.assertIn('在结算页手动减到上述份数后领取', cause.action)
 
-    def test_reading_changing_before_the_click_is_not_claimed(self):
-        for first, second in ((('1/15', '消耗:5'), ('15/15', '消耗:75')), (('8/15', '消耗:40'), ('9/15', '消耗:45'))):
-            for steady in range(1, 12):
-                self.setUp()
-                game = self.game(self.claims(10), [preview(*first)]*steady+[preview(*second)]*400, received(200), after=['challenge'])
-                self.assertNotIn('vine_claim', [k for k, _ in game.inputs], (first, steady))
+    def test_alternating_selections_never_reach_the_click(self):
+        pages = [preview('8/15', '消耗:40'), preview('9/15', '消耗:45')]
+        game = self.game(self.claims(10), pages)
+        self.assert_nothing_spent(game)
+        self.assertIn('整局结算未稳定，已等待 5 秒', game.result)
+        self.assertEqual(failure.known_cause(game.result).kind, failure.Kind.NOT_SUBMITTED)
 
     def test_page_changing_under_the_pointer_is_not_clicked(self):
         for first, later in ((('1/15', '消耗:5'), ('15/15', '消耗:75')), (('8/15', '消耗:40'), ('9/15', '消耗:45')),
@@ -998,6 +1082,18 @@ class LoopCapTests(SharesCase):
 
 
 class MinusTests(unittest.TestCase):
+    def test_softened_ring_still_needs_a_complete_minus(self):
+        import cv2
+        frame = np.zeros((1080, 1920, 3), np.uint8)
+        patch = frame[497:552, 768:823]
+        patch[:] = 16
+        cv2.circle(patch, (27, 27), 22, (130, 160, 190), 1)
+        cv2.rectangle(patch, (17, 26), (37, 29), (173, 200, 210), -1)
+        patch[:] = cv2.GaussianBlur(patch, (3, 3), .5)
+        self.assertEqual(vine_reward.share_minus(frame), MINUS)
+        patch[:25, :25] = 16
+        self.assertIsNone(vine_reward.share_minus(frame))
+
     def test_only_active_ring_with_one_horizontal_bar(self):
         import cv2
         frame = np.zeros((1080, 1920, 3), np.uint8)
@@ -1039,6 +1135,23 @@ class ReduceTests(SharesCase):
         game = self.reduce(dial, count=1)
         self.assertEqual(game.keys, ['vine_minus'])
         self.assert_nothing_spent(game)
+
+    def test_fading_selection_is_rechecked_before_reducing(self):
+        dial = Dial(9, 16, energy=48)
+        game = Settlement(self.journal, [*START, dial, received(38, '10000')], **{**PAY, '领取次数': 2})
+        first = True
+
+        def show(d):
+            nonlocal first
+            if game.claims and first:
+                first = False
+                return '1/16', '消耗:5'
+            return f'{d.selected}/16', f'消耗:{d.selected*5}'
+        dial.show = show
+        game.play()
+        self.assertEqual(game.keys, START + ['vine_minus']*7 + ['vine_claim'])
+        self.assertIn('已核验领取 2/2', game.result)
+        self.assertFalse(self.journal.has_pending())
 
     def test_any_unexpected_change_stops_without_claiming(self):
         cases = {'一次减两份': dict(step=lambda n: n-2), '反而增加': dict(step=lambda n: n+1), '没有反应': dict(step=lambda n: n),
@@ -1084,6 +1197,28 @@ class ReduceTests(SharesCase):
         self.assertIn('调整份数前读数变化，未点击', game.result)
         self.assertFalse(self.journal.has_pending())
 
+    def test_unreadable_frame_before_minus_needs_fresh_confirmation(self):
+        dial = Dial(3, 16)
+        game = Settlement(self.journal, [*START, dial, received(230, '10000')], **{**PAY, '领取次数': 2})
+        clear = dial.page()
+        gap = preview('3/16', None)
+        step = game.advance
+
+        def advance():
+            step()
+            if game.screen is dial:
+                game.hover = [gap, clear, clear, clear, gap]
+        game.advance = advance
+
+        def press(n):
+            self.assertEqual(game.hover, [gap])
+            game.hover = None
+            return n-1
+        dial.step = press
+        game.play()
+        self.assertEqual(game.keys, START + ['vine_minus', 'vine_claim'])
+        self.assertFalse(self.journal.has_pending())
+
     def test_never_presses_when_the_selection_already_fits(self):
         for selected, count in ((8, 10), (10, 10), (1, 1)):
             dial = Dial(selected, 15)
@@ -1109,7 +1244,8 @@ class ReduceTests(SharesCase):
         game = Settlement(self.journal, [*START, dial, received(190, '50000'), 'challenge'], **{**PAY, '领取次数': 10})
         dial.step = lambda n: game.config.update({'领取次数': 1 if n == 12 else game.config['领取次数']}) or n-1
         game.play()
-        self.assertNotIn('vine_claim', game.keys)
+        self.assertEqual(game.keys, START + ['vine_minus']*4)
+        self.assertIn('领取次数已变更，停止本轮', game.result)
         self.assertFalse(self.journal.has_pending())
 
 

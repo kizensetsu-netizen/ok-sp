@@ -89,7 +89,7 @@ class VineRewardTest(unittest.TestCase):
         with patch('src.daily_flow.modules.vine_reward._energy', return_value=240) as energy, \
                 patch('src.daily_flow.ocr.read_region_words') as read:
             def view(title='竞秘失败', fee='消耗:5', amount='5000'):
-                read.side_effect = [(title,), (fee,), ('领取奖励',), (amount,)]
+                read.side_effect = [(title,), *([()] if title == '竞秘胜利' else []), (fee,), ('领取奖励',), (amount,)]
                 return read_reward(frame, self.task, hit)
             self.assertEqual(view(),self.before)
             self.assertIsNone(view(fee='消耗:15'))

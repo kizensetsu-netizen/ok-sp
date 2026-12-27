@@ -5,11 +5,10 @@
 买之前核对名字、件数、总价和余额，余额正好少了这么多才算买到；送出后剩余次数正好少了这么多才算送出。
 没看到就留待核记录，不重做。"""
 from datetime import datetime, timedelta, timezone
-from hashlib import blake2b
 import re
-from secrets import token_bytes
 from time import monotonic
 
+from src.daily_flow.checkpoint_identity import account_mark
 from src.daily_flow.contracts import ActionPlan, EvidenceLevel, ModuleResult, ModuleStatus
 from src.daily_flow.frame_gate import FrameGate
 from src.daily_flow.journal import archive_checked_record
@@ -29,24 +28,6 @@ def game_day(when):
     """足迹按 4 点，旧送礼逻辑按 5 点。两种算法有分歧时不自动核对。"""
     local = when.astimezone(BEIJING)
     return None if local.hour == 4 else (local - timedelta(hours=5)).date().isoformat()
-
-
-def account_mark(journal, number, *, create=False):
-    """盐随本机配置保留。核对旧记录时只读，缺失或损坏都不能认作同一账号。"""
-    if not number:
-        return None
-    path = journal.path.with_name('gift.salt')
-    try:
-        if create and not path.exists():
-            path.parent.mkdir(parents=True, exist_ok=True)
-            with path.open('xb') as file:
-                file.write(token_bytes(16))
-        salt = path.read_bytes()
-    except OSError:
-        return None
-    if len(salt) != 16:
-        return None
-    return blake2b(number.encode(), salt=salt, digest_size=12).hexdigest()
 
 
 def release(native):

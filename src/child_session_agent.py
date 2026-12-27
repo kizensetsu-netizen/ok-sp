@@ -260,7 +260,7 @@ def _agent_probe(agent, req):
     import win32gui
     import win32process
     hwnd = int(agent.window.hwnd or 0)
-    result = {"agent_pid": os.getpid(), "session": int(agent.session),
+    result = {"agent_pid": os.getpid(), "session": int(agent.session), "window_binding": True,
               "elevated": bool(agent.elevated), "exists": False, "hwnd": hwnd,
               "title": "", "width": 0, "height": 0, "visible": False, "iconic": False,
               "foreground": False, "foreground_hwnd": int(win32gui.GetForegroundWindow() or 0),
@@ -602,10 +602,26 @@ def _install():
     NotInFront = agent_input.NotInFront
     original = {"key_down": Input.key_down, "key_up": Input.key_up,
                 "mouse_down": Input.mouse_down, "mouse_up": Input.mouse_up}
+    # 每条连接由单独的线程处理，不能让另一条命令替换本次要核对的窗口。
+    command = threading.local()
+
+    def check_window(agent, hwnd):
+        import win32gui
+        import win32process
+        try:
+            left, top, right, bottom = win32gui.GetClientRect(hwnd)
+            _, pid = win32process.GetWindowThreadProcessId(hwnd)
+        except Exception as exc:
+            agent._ok_stop_latch = True
+            raise NotInFront("not sent: 窗口身份不匹配，未绑定游戏，未发送输入") from exc
+        current = dict(hwnd=hwnd, game_pid=pid, width=right - left, height=bottom - top)
+        if not hwnd or command.window != current:
+            agent._ok_stop_latch = True
+            raise NotInFront("not sent: 窗口、进程或客户区发生变化，已停止输入")
 
     def strict_front(self, hwnd, x=-1, y=-1):
-        if not hwnd:
-            raise NotInFront("not sent: game window not found")
+        # 框架派发会重新取句柄，点击落点后也要再核对一次。
+        check_window(self._probe_agent, hwnd)
         try:
             import win32gui
             if win32gui.IsIconic(hwnd):
@@ -650,6 +666,8 @@ def _install():
                 raise NotInFront("not sent: manual key/button pressed")
         try:
             result = original["key_down"](self, hwnd, key)
+        except NotInFront:
+            raise
         except Exception:
             if agent is not None:
                 try:
@@ -714,11 +732,11 @@ def _install():
                 agent._ok_owned_vk.discard(vk)
 
     def safe_send_key(self, hwnd, key, down_time=0.02):
+        self.key_down(hwnd, key)
         try:
-            self.key_down(hwnd, key)
             time.sleep(max(down_time, 0.02))
         finally:
-            # Releasing never requires foreground; also undo a partially raised press.
+            # 按下被拒绝时不补松，已经按下的键即使失焦也要松开。
             try:
                 self.key_up(hwnd, key)
             except Exception:
@@ -806,6 +824,21 @@ def _install():
             except Exception as exc:
                 self._ok_stop_latch = True
                 return {"error": f"not sent: cannot read key state: {exc}"}, None
+            command.window = req.get("expected_window")
+            try:
+                check_window(self, self.window.hwnd)
+                reply, payload = original_handle(self, cmd, req)
+            except NotInFront as exc:
+                return {"error": str(exc)}, None
+            finally:
+                del command.window
+            # 框架重新取句柄时窗口消失，会在调用输入方法之前直接返回。
+            if reply.get("error") == "game window not found in the child session":
+                self._ok_stop_latch = True
+                return {"error": "not sent: 窗口身份已变化，未发送输入"}, None
+            if reply.get("ok") is True:
+                reply["window_checked"] = True
+            return reply, payload
         return original_handle(self, cmd, req)
     agent_server.Agent.handle = handle
 

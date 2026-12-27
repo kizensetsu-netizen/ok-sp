@@ -68,9 +68,6 @@ class ClaimReasonTest(unittest.TestCase):
         cases = [
             (('round_win',), 'round_win'),
             ((replace(self.before, outcome='回合胜利'),), 'round_win'),
-            (('unstable',), 'unstable'),
-            ((self.before, replace(self.before, energy=235)), 'unstable'),
-            ((self.before, self.before, replace(self.before, point=(1300, 990))), 'unstable'),
             (('energy',), 'energy'),
             ((replace(self.before, energy=4),), 'energy'),
             (('price',), 'price'),
@@ -119,38 +116,53 @@ class ClaimReasonTest(unittest.TestCase):
         self.assertEqual(result, 5)
         self.native.click_client.assert_called_once()
 
-    def test_recovered_reading_must_match_first_ready_view(self):
-        changed = replace(self.before, energy=245)
-        self.assert_unsent(self.attempt(self.before, 'energy_missing', changed, changed, changed),
-                           'unstable')
+    def test_three_fresh_matching_views_after_fade_or_recovery(self):
+        self.task.config['领取次数'] = 2
+        ready = Reward('ready', '竞秘成功', 48, (1330, 989), 2, 16)
+        paid = Reward('paid', '竞秘成功', 38, shares=2)
+        fewer = replace(ready, shares=1)
+        for prefix in ([fewer], [fewer, 'energy_missing'], [ready, ready, 'unstable'],
+                       [replace(ready, energy=47)], ['page_missing']*5):
+            with self.subTest(prefix=prefix):
+                def click(name, point, guard):
+                    self.assertTrue(self.journal.has_pending())
+                    self.assertEqual(self.reads.calls, len(prefix)+3)
+                    self.assertEqual(name, 'vine_claim')
+                    guard()
+                self.native.click_client.side_effect = click
+                result = self.attempt(*prefix, ready, ready, ready, paid, paid, budget=10)
+                self.assertEqual(result, 10)
+                self.native.click_client.assert_called_once()
+                self.native.click_client.reset_mock()
+                self.assertFalse(self.journal.has_pending())
 
-    def test_reread_limit_gives_specific_message(self):
-        for code in ('price_missing', 'energy_missing'):
+    def test_one_deadline_for_all_unsteady_or_missing_views(self):
+        for cycle, code in (([self.before, replace(self.before, energy=241)], 'unstable'),
+                            (['unstable'], 'unstable'), (['price_missing'], 'price_missing'),
+                            (['energy_missing'], 'energy_missing')):
             with self.subTest(code=code):
-                result = self.attempt(*[code]*(vine_reward.REREADS+5))
-                self.assertEqual(result, 0)
-                self.assertEqual(result.stage, vine_reward.NOT_SUBMITTED)
-                self.assertEqual(result.reason, code)
-                self.assertIn(vine_reward.REASONS[code], result.text)
-                self.assertIn(f'已重读 {vine_reward.REREADS} 次新画面仍未恢复', result.text)
-                self.assertEqual(self.reads.calls, vine_reward.REREADS + 1)
-        self.native.click_client.assert_not_called()
-        self.assertFalse(self.journal.has_pending())
+                # 每张画面耗时 0.4 秒，另计任务主动等待的时间。
+                self.task.sleep.reset_mock()
+                def clock():
+                    return self.reads.calls*.4 + sum(c.args[0] for c in self.task.sleep.call_args_list)
+                with patch.object(vine_reward, 'monotonic', new=clock):
+                    result = self.attempt(*(cycle*30))
+                self.assert_unsent(result, code)
+                self.assertIn('5 秒', result.text)
+                self.assertGreaterEqual(clock(), 5)
+                self.assertLess(clock(), 5.53)
 
-    def test_rereads_are_shared_across_restarts(self):
-        samples = []
-        for _ in range(vine_reward.REREADS + 2):
-            samples += [self.before, 'price_missing']
-        result = self.attempt(*samples)
-        self.assertEqual(result.reason, 'price_missing')
-        self.assertLessEqual(self.reads.calls, 2*(vine_reward.REREADS + 1))
-        self.native.click_client.assert_not_called()
+    def test_permission_lost_while_waiting(self):
+        self.task.sleep.side_effect = lambda _: self.task.config.update({'领取次数': 0})
+        self.assert_unsent(self.attempt('unstable', self.before, self.before, self.before), 'unauthorised')
+        self.assertEqual(self.reads.calls, 1)
 
     def test_definite_reasons_are_not_reread(self):
-        for code in ('price', 'energy', 'round_win', 'unstable', 'unknown'):
+        for code in ('price', 'energy', 'round_win', 'page', 'unknown', 'notice'):
             with self.subTest(code=code):
-                self.assert_unsent(self.attempt(code, self.before, self.before, self.before), code)
-                self.assertEqual(self.reads.calls, 1)
+                for prefix in ([], [self.before], [self.before, self.before]):
+                    self.assert_unsent(self.attempt(*prefix, code, code, code), code)
+                    self.assertEqual(self.reads.calls, len(prefix)+1)
 
     def test_missing_receipt_keeps_record_never_resends_and_never_claims_zero(self):
         self.native.point = None
@@ -254,6 +266,10 @@ class ReadReasonTest(unittest.TestCase):
         self.assertEqual(value, Reward('ready', '竞秘失败', 240, (1306, 988)))
         self.assertEqual(why, [])
 
+    def test_notice_over_the_preview_stops_the_read(self):
+        self.anchors.add('vine_notice')
+        self.assertEqual(self.view(self.legacy()), (None, ['notice']))
+
     def test_loss_view_reasons(self):
         for words, energy, code in (
                 (self.legacy(fee=''), 240, 'price_missing'),
@@ -321,7 +337,7 @@ class ReadReasonTest(unittest.TestCase):
                 self.assertEqual(why[-1:], [code])
         with patch.object(vine_skip, 'result_action', return_value='skip'), \
                 patch.object(vine_skip, 'page_preview', return_value=vine_skip.parse_preview('1/3', '消耗:5')):
-            value, why = self.view({self.TITLE: ('竞秘成功',), slot: ('1/3',)})
+            value, why = self.view({self.TITLE: ('竞秘成功',), slot: ('1/3',), fee: ('消耗:5',)})
         self.assertEqual(value, Reward('ready', '竞秘成功', 240, (1330, 989), total=3))
         self.assertEqual(why, [])
         with patch.object(vine_skip, 'result_action', return_value='skip'), \
