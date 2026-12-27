@@ -137,7 +137,7 @@ class NativeReader:
         from src.daily_flow.frame_gate import FrameGate
         self.task, self.driver, self.profile, self.mode = task, driver, profile, mode
         self.gate = FrameGate()
-        self.stamp = None
+        self.stamp = self.frame = None
         self.read_page = page_reader(mode) if page_reader else None
 
     def __call__(self, *, exit_page=None):
@@ -152,7 +152,7 @@ class NativeReader:
                 or (self.stamp is not None and stamp <= self.stamp)):
             raise RuntimeError('无独立新帧证据')
         frame = self.gate.accept(frame, self.task.executor, client_size=native.size)
-        self.stamp = stamp
+        self.stamp, self.frame = stamp, frame
         from src.resolution import supported_size
         if (frame.shape[:2] != (1080,1920) or not supported_size(native.size) or
                 abs(frame.shape[1]/frame.shape[0] - 16/9) >= .045 or

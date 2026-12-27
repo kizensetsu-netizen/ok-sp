@@ -1622,8 +1622,10 @@ class TaskTests(Records):
             self.checked = []
             with (patch.object(CombatTask, 'ActionJournal', lambda: self.journal),
                   patch.object(entry, 'PlayerInput', lambda: nullcontext(street)),
-                  patch.object(entry.battle_mode, 'available', lambda: True),
-                  patch.object(entry.battle_mode, 'ensure_simple', lambda *args: self.checked.append(street.page))):
+                  patch.object(entry.minimap_lock.battle_mode, 'available', lambda: True),
+                  patch.object(entry.minimap_lock, 'rotating', lambda frame: False),
+                  patch.object(entry.minimap_lock.battle_mode, 'ensure_simple',
+                               lambda *args, **kwargs: self.checked.append(street.page))):
                 try:
                     task.run()
                 except RuntimeError as error:

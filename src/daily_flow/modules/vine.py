@@ -250,6 +250,8 @@ def _result(frame, task, hit, *, repeat=False, skipped=False, old_loss=False):
             why, seen = [], []
             action = result_action(frame, task, why=why, seen=seen)
             # 点左按钮内部偏右的空白，避免光标在落位复核时盖住按钮文字。
+            if action == 'skip_exit' and skip_to_next(task) and not skipped:
+                return {'page': 'exit_win', 'label': '跳过并退出，前往下一关', 'click': (735, 989)}
             if action == 'skip' and not paid_exit and not skipped:
                 return {'page':'skip_reward', 'label':'跳过行程奖励', 'click':(799,989),
                         **({'repeat': True} if repeat else {}),
@@ -865,7 +867,7 @@ class Player:
             seen = {'标题': titled, '对手得分': goal, '继续提示': point}
             if sum(map(bool, seen.values())) == 2:
                 self._page_gap = '回合开始页', next(name for name, ok in seen.items() if not ok)
-        point = shop_page(frame, hit)
+        point = shop_page(frame, hit, task)
         if point:
             self._key = None
             return {'page': 'shop', 'click': point, 'label': '下一回合'}

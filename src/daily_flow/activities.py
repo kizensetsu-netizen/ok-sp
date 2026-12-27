@@ -23,7 +23,7 @@ AREAS = {
                'idle_leave': [(102,948,280,1022)], 'idle_confirm': [(1040,604,1222,676)]},
     'vine': {'challenge': [(1535,871,1810,1012)], 'round': [(800,911,1143,1012)],
              'tutorial': [(938,993,983,1028)], 'win_settle': [(675,950,725,990)],
-             'skip_reward': [(785,967,820,1010)], 'exit_win': [(785,967,820,1010)],
+             'skip_reward': [(785,967,820,1010)], 'exit_win': [(785,967,820,1010), (730,984,741,995)],
              'win_summary': [(936,986,985,1022)],
              'stage': [(1745,975,1810,1004),(1638,975,1698,1004)],
              'round_win': [(940,953,981,986)],
@@ -1133,7 +1133,7 @@ def _play(task, native, lease, journal, mode, player_cls, templates):
                     while True:
                         sample = read_frame()
                         find = matcher(sample)
-                        if shop_page(sample, find) or not wait_reconnect(sample):
+                        if shop_page(sample, find, task) or not wait_reconnect(sample):
                             return sample, find
 
                 def shop_verified():

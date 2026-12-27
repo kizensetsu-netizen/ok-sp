@@ -3,18 +3,21 @@ from dataclasses import dataclass, replace
 import re
 
 from src.daily_flow.modules.vine_prompt import Line, lettering_confirmed
+from src.daily_flow.modules.vine_recog import _full_frame, template_image
 from src.daily_flow.modules.vine_rules import VALUES
 from src.daily_flow.ocr import read_region_words as _read
 from src.daily_flow.vine_engine.market import matches_effect
+from src.resolution import source_size
 
 SLOTS = ((0, 0), (540, 0), (0, 222), (540, 222))
+REFRESH_TEXT = (615, 944, 802, 990)
 CAPACITY = {'white': 5, 'red': 2}
 MISREAD_NAMES = {
     '李生之冠': ('孪生之冠', '打出的传闻包含成对类型+50传闻'),
     '血薔之冠': ('血蔷之冠', '蔷薇花色传闻计分时+3可信度'),
 }
 # 标题下面的深红徽记有镂空又半透明，亮房间的墙会透上来，整块得分随之下降，字不变（#336）。
-# 两个按钮仍按原门槛认，所以标题不设整块下限，也不复读文字。
+# 标题整块不够时逐字核对笔画。
 TITLE = Line('桌边服务', ('shop', (421, 225), (52, 168, 3)), (4, 44), ((11, 50), (49, 88), (88, 126), (126, 164)),
              (342, 192, 677, 298), (508, 249), 0, .70, ())
 
@@ -39,18 +42,46 @@ class Offer:
         return other is not None and replace(other, point=self.point) == self
 
 
-def shop_page(frame, hit):
-    """「桌边服务」页：标题、刷新和下一回合都在时，返回「下一回合」的位置。牌局循环和购物都问这里。
+def shop_page(frame, hit, task=None):
+    """标题、更换和下一回合都在时，只返回「下一回合」的位置。"""
+    point = hit('vine_next', 1060, 901, 1335, 1037, threshold=.80)
+    if not point or not (hit('vine_shop', *TITLE.region) or lettering_confirmed(frame, TITLE)):
+        return None
+    if hit('vine_refresh', 612, 902, 866, 1020, threshold=.80):
+        return point
+    # 线索不够时按钮变灰，悬停又会变亮。只核对原位置的标价和文字，不能据此点击更换。
+    if callable(getattr(task, 'ocr', None)):
+        label = sorted(_read(frame, task, *REFRESH_TEXT))
+        if len(label) == 2 and label[1] == '更换' and re.fullmatch(r'[0-9]{1,2}[|｜]?', label[0]):
+            return point
 
-    标题整块达到原门槛就认，不够时逐字比笔画。"""
-    return (hit('vine_refresh', 612, 902, 866, 1020, threshold=.80)
-            and (hit('vine_shop', *TITLE.region) or lettering_confirmed(frame, TITLE))
-            and hit('vine_next', 1060, 901, 1335, 1037, threshold=.80))
+
+def _small_mark(frame, key, at, shape, box):
+    """720p 放大后账本和「购买」的细线较糊。原区域内把两边同样平滑后再比，仍须达到 .90。"""
+    import cv2
+    if source_size() != (1280, 720) or not _full_frame(frame):
+        return None
+    image = template_image(key, at, shape)
+    if image is None:
+        return None
+    x, y, r, b = box
+    area = cv2.GaussianBlur(frame[y:b, x:r, :3], (0, 0), .75)
+    mark = cv2.GaussianBlur(image, (0, 0), .75)
+    _, score, _, (i, j) = cv2.minMaxLoc(cv2.matchTemplate(area, mark, cv2.TM_CCOEFF_NORMED))
+    if score >= .90:
+        return round(x+i+shape[1]/2), round(y+j+shape[0]/2)
 
 
-def shop_ready(frame, hit):
+def buy_button(frame, hit, x, y):
+    box = 851+x, 450+y, 938+x, 500+y
+    return hit('vine_shop_buy', *box) or _small_mark(frame, 'shop_buy', (865, 460), (30, 57, 3), box)
+
+
+def shop_ready(frame, hit, task=None):
     """看得到线索账本且没有确认弹窗时才读商品，是否买卖仍由交易流程核验。"""
-    return (shop_page(frame, hit) and hit('vine_shop_ledger', 279, 15, 355, 104)
+    box = 279, 15, 355, 104
+    return (shop_page(frame, hit, task)
+            and (hit('vine_shop_ledger', *box) or _small_mark(frame, 'shop_ledger', (298, 40), (47, 41, 3), box))
             and not hit('vine_notice', 870, 355, 1050, 469, threshold=.86))
 
 
@@ -95,13 +126,13 @@ def _category(frame, x, y):
 
 
 def read_offers(frame, task, hit, clues, *, include_full=False):
-    if (frame is None or frame.shape[:2] != (1080, 1920) or not shop_ready(frame, hit)
+    if (frame is None or frame.shape[:2] != (1080, 1920) or not shop_ready(frame, hit, task)
             or type(clues) is not int or clues < 1):
         return ()
     offers = []
     inventory = {}
     for x, y in SLOTS:
-        buy = hit('vine_shop_buy', 851+x, 450+y, 938+x, 500+y)
+        buy = buy_button(frame, hit, x, y)
         if not buy or abs(buy[0]-894-x) > 12 or abs(buy[1]-475-y) > 9:
             continue
         words = _read(frame, task, 821+x, 460+y, 937+x, 496+y)

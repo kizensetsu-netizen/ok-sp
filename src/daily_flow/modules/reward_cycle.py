@@ -121,6 +121,10 @@ class RewardModule:
             return self.profile.permits(self.required_steps)
         return False
 
+    def claim_effect(self, before, key, task, journal, frame):
+        """写进待核记录的预期变化。能在重启后核对同一笔的模块另写明是哪一项、哪一天和哪个账号。"""
+        return '等待界面回执'
+
     def result(self, status, counts, home, note):
         return ModuleResult(self.module_id, status, self.title, self.evidence_level,
                             counts.actions, counts.verified, home, note)
@@ -207,10 +211,12 @@ class RewardModule:
             # Compare whole structural snapshot, including page, state and same-frame target.
             kwargs = {'continuation_token': continuation} if continuation else {}
             retries = self.jitter_retries if staged else 0
+            effect = (self.claim_effect(before, key, task, gateway.journal, getattr(read, 'frame', None))
+                      if claim else '等待界面回执')
             for attempt in range(retries + 1):
                 counts.sequence += 1
                 plan = ActionPlan(self.module_id, f'{self.module_id}-{counts.sequence}',
-                                  before.page, key, '等待界面回执', timeout=5.0, mutating=claim)
+                                  before.page, key, effect, timeout=5.0, mutating=claim)
                 seen = []
                 def fresh():
                     current = sample()

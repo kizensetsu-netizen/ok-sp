@@ -12,6 +12,7 @@ import numpy as np
 from src.daily_flow import stop_outcome
 from src.daily_flow.journal import ActionJournal
 from src.daily_flow.modules import vine_plan, vine_sale, vine_shop as shop, vine_shop_goods as goods
+from src.daily_flow.window_retry import WindowTemporarilyBlocked
 
 
 class RefreshTests(unittest.TestCase):
@@ -26,7 +27,8 @@ class RefreshTests(unittest.TestCase):
         self.strategy.round = '13/14'
         self.task = NS(config={shop.OPTION: True, '自动更换商品': True}, sleep=lambda s: None, info_set=lambda *a: None)
         self.lease = NS(assert_valid=lambda: None)
-        self.native = NS(point=None, click_client=self.click)
+        self.native = NS(point=None, click_client=self.click, center_cursor=self.center)
+        self.moves = []
         self.sent = []
         self.verified = []
         self.before = lambda: None
@@ -96,6 +98,11 @@ class RefreshTests(unittest.TestCase):
         self.price = '5'
         self.names[2] = '丙丙' if not self.names[2] else '戊戊'
 
+    def center(self, units, guard):
+        guard()
+        self.moves.append((self.native.point, units))
+        self.native.point = None
+
     def shop(self):
         return shop.handle_shop(self.task, self.native, self.lease, self.journal,
                                 lambda: (self.frame, self.hit), lambda: None, strategy=self.strategy,
@@ -106,6 +113,75 @@ class RefreshTests(unittest.TestCase):
         self.assertEqual(self.sent, [('vine_refresh', (747, 968))]*2)
         self.assertEqual(self.verified, [26, 21])
         self.assertEqual(self.strategy.money, 21)
+        self.assertFalse(self.journal.has_pending())
+
+    def test_grey_refresh_after_payment_still_verifies_and_buys(self):
+        self.balance = 8
+        self.task.ocr = lambda **kw: [NS(name='更换'), NS(name='5|')]
+
+        def act():
+            if len(self.sent) == 1:
+                self.change()
+                self.names[0] = '琥珀拉格'
+                # 悬停亮起，移开后灰色按钮仍然不够清楚。
+                self.missing.add('vine_refresh')
+            else:
+                self.balance -= 3
+                self.names[0] = ''
+
+        self.after = act
+        self.shop()
+        self.assertEqual(self.sent, [('vine_refresh', (747, 968)), ('vine_upgrade', (894, 475))])
+        self.assertEqual(self.moves, [((747, 968), 0), ((894, 475), 0)])
+        self.assertEqual(self.verified, [4, 1])
+        self.assertFalse(self.journal.has_pending())
+
+    def test_move_uses_the_window_guard_and_keeps_the_pending_record(self):
+        def stop():
+            raise RuntimeError('已失焦')
+
+        def lose_focus(units, guard):
+            self.lease.assert_valid = stop
+            self.center(units, guard)
+
+        self.native.center_cursor = lose_focus
+        with self.assertRaisesRegex(RuntimeError, '已失焦'):
+            self.shop()
+        self.assertFalse(self.moves)
+        self.assertEqual(len(self.sent), 1)
+        self.assertTrue(self.journal.has_pending())
+
+    def test_blocked_move_verifies_grey_button_with_pointer_still_on_it(self):
+        self.balance = 8
+        self.task.ocr = lambda **kw: [NS(name='5'), NS(name='更换')]
+
+        def blocked(units, guard):
+            guard()
+            self.missing.add('vine_refresh')
+            raise WindowTemporarilyBlocked
+
+        self.native.center_cursor = blocked
+        self.shop()
+        self.assertIn('vine_refresh', self.missing)
+        self.assertEqual(self.native.point, (747, 968))
+        self.assertEqual(self.verified, [4])
+        self.assertEqual(len(self.sent), 1)
+        self.assertFalse(self.journal.has_pending())
+
+    def test_text_alone_never_supplies_a_refresh_target(self):
+        self.missing.add('vine_refresh')
+        self.task.ocr = lambda **kw: [NS(name='4'), NS(name='更换')]
+        self.assertTrue(shop._shop(self.frame, self.hit, self.task))
+        self.shop()
+        self.assertFalse(self.sent)
+
+    def test_matched_grey_button_is_not_offered_even_if_strategy_would_pay(self):
+        self.balance, self.price = 4, '5'
+        self.strategy.should_refresh = lambda *args: True
+        self.assertIsNone(shop._refresh_view(self.frame, self.task, self.hit))
+        self.shop()
+        self.assertFalse(self.sent)
+        self.assertFalse(self.moves)
         self.assertFalse(self.journal.has_pending())
 
     def test_refresh_off_still_buys_cards_and_upgrades(self):
@@ -353,6 +429,9 @@ class RefreshTests(unittest.TestCase):
                 return wanted, 0, 2
         actions = []
         def cancel(*args, **kwargs):
+            self.missing.add('vine_refresh')
+            self.task.ocr = lambda **kw: [NS(name='5'), NS(name='更换')]
+            self.assertTrue(kwargs['shop'](self.frame, self.hit))
             actions.append(kwargs['offer'])
         with patch.object(self.strategy, 'sell_pair', new=sell), patch.object(vine_sale, 'execute_sale', new=cancel):
             self.shop()

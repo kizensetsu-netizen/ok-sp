@@ -305,7 +305,8 @@ class RewardReasonCampaignTests(unittest.TestCase):
 
     def test_win_and_loss_show_specific_unsent_reason(self):
         from dataclasses import replace
-        from src.daily_flow.modules.vine_reward import REASONS, REREADS
+        from src.daily_flow.modules import vine_reward
+        self.enterContext(patch.object(vine_reward, 'monotonic', new=lambda: len(self.frames)))
         for won in (True, False):
             before, after = self.ready(won)
             for samples, code, extra in (
@@ -313,14 +314,15 @@ class RewardReasonCampaignTests(unittest.TestCase):
                     (['price'], 'price', ''),
                     ([after], 'claimed', ''),
                     (['round_win'], 'round_win', ''),
-                    ([before, replace(before, energy=245)], 'unstable', ''),
+                    ([before, replace(before, energy=245)]*4, 'unstable', '已等待 5 秒'),
                     ([None], 'unknown', ''),
-                    (['price_missing']*(REREADS+3), 'price_missing', f'已重读 {REREADS} 次新画面')):
+                    (['price_missing']*6, 'price_missing', '已等待 5 秒')):
                 with self.subTest(won=won, code=code):
                     self.inputs.clear()
+                    self.frames.clear()
                     outcome, _ = self.run_reads(won, samples)
                     self.assertIn('红藤领奖未提交', outcome)
-                    self.assertIn(REASONS[code], outcome)
+                    self.assertIn(vine_reward.REASONS[code], outcome)
                     self.assertIn(extra, outcome)
                     self.assertIn('已核验领取 0/1', outcome)
                     self.assertNotIn('奖励或行程未确认', outcome)
