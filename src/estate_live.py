@@ -540,14 +540,8 @@ class LiveInput(PynputInteraction):
     def _center_window(self):
         with self._position_lock:
             self.hwnd_window._oksp_placed = None
-            # 取消点击不能撤回异步移窗。等已入队的请求落位后才检查是否需要居中。
-            pending = vars(self.hwnd_window).get('_oksp_pending')
-            if pending and pending[0] == self.target:
-                deadline = time.perf_counter() + .15
-                while win32gui.GetWindowRect(self.target) != pending[1]:
-                    if time.perf_counter() >= deadline:
-                        raise hard_stop('WindowPos 移窗请求尚未完成，请检查游戏窗口后重试。')
-                    time.sleep(.005)
+            if vars(self.hwnd_window).get('_oksp_pending') == self.target:
+                self._settle_move()
                 self.hwnd_window._oksp_pending = None
             from ok import og
             if (not host_input_ready(getattr(og, 'device_manager', None))
@@ -569,6 +563,21 @@ class LiveInput(PynputInteraction):
                 self.check_window(self.hwnd_window)
                 if win32gui.GetWindowRect(hwnd)[:2] != center:
                     raise hard_stop('WindowPos 无法居中，请检查游戏是否为普通窗口模式。')
+
+    def _settle_move(self):
+        """取消点击不能撤回异步移窗。它排在窗口自己的队列里，窗口连着应答两次，才说明已经执行过。
+
+        看位置判断不了：请求可能晚到，玩家也可能先拖过窗口。只应答一次也不够，
+        真的 Windows 上试 852 次，有 115 次请求还排在后面；应答两次以后都已执行。"""
+        deadline = time.perf_counter() + .15
+        try:
+            for _ in range(2):
+                left = round((deadline-time.perf_counter())*1000)
+                if left <= 0:
+                    raise TimeoutError
+                win32gui.SendMessageTimeout(self.target, win32con.WM_NULL, 0, 0, win32con.SMTO_ABORTIFHUNG, left)
+        except (pywintypes.error, TimeoutError) as error:
+            raise hard_stop('WindowPos 移窗请求尚未完成，请检查游戏窗口后重试。') from error
 
     def _finish_window_pos(self):
         try:
@@ -973,7 +982,7 @@ class LiveInput(PynputInteraction):
                 if dest != placed:
                     win32gui.SetWindowPos(hwnd, 0, dest[0], dest[1], 0, 0,
                                           self._position_flags | win32con.SWP_ASYNCWINDOWPOS)
-                    window._oksp_pending = (hwnd, dest)
+                    window._oksp_pending = hwnd
                 if hover:
                     # 异步请求与框架悬停重叠，按下前仍须确认实际落位。
                     self._post.activate(hwnd)

@@ -365,6 +365,7 @@ class BackgroundLiveInputTests(unittest.TestCase):
         mock(gui, 'SetWindowPos', side_effect=place)
         mock(gui, 'PostMessage', side_effect=lambda *a: self.sent.append((a, self.rect)))
         mock(gui, 'IsWindow', return_value=True)
+        self.answer = mock(gui, 'SendMessageTimeout', return_value=(1, 0))
         mock(api, 'GetMonitorInfo', return_value={'Monitor': (-1920, 0, 0, 1080)})
         mock(estate_live, 'host_input_ready', return_value=True)
         mock(api, 'MonitorFromWindow', return_value=1)
@@ -688,9 +689,46 @@ class BackgroundLiveInputTests(unittest.TestCase):
         estate_live.win32gui.SetWindowPos.side_effect = None
         with patch.object(estate_live, '_check_f10'), self.assertRaisesRegex(Exception, '窗口未对齐'):
             native.click_client('activity_city', (450, 600), MagicMock())
+        self.answer.side_effect = estate_live.pywintypes.error(1460, 'SendMessageTimeout', '超时')
         with self.assertRaisesRegex(Exception, '移窗请求尚未完成'):
             native.on_destroy()
         self.assertTrue(native.hwnd_window._oksp_pending)
+
+    def test_late_move_is_settled_by_two_answers_whichever_comes_first(self):
+        """移窗请求晚到、玩家先拖或后拖窗口，都等它执行过再居中。以后还能正常启动。"""
+        for first in ('请求先落位', '玩家先拖动'):
+            with self.subTest(first):
+                native = self.window_fixture()
+                native.begin_window_pos()
+                centered, gui = self.rect, estate_live.win32gui
+                place, gui.SetWindowPos.side_effect = gui.SetWindowPos.side_effect, None
+                with patch.object(estate_live, '_check_f10'), self.assertRaisesRegex(Exception, '窗口未对齐'):
+                    native.click_client('activity_city', (450, 600), MagicMock())
+                x, y = gui.SetWindowPos.call_args.args[2:4]
+                late, gui.SetWindowPos.side_effect = (x, y, x+1940, y+1120), place
+                if first == '玩家先拖动':
+                    self.rect = tuple(v+37 for v in self.rect)
+                self.answer.side_effect = estate_live.pywintypes.error(1460, 'SendMessageTimeout', '超时')
+                for _ in range(2):      # 窗口没应答：离开了原位也不能算请求已执行
+                    with self.assertRaisesRegex(Exception, '移窗请求尚未完成'):
+                        native.begin_window_pos()
+                if first == '请求先落位':
+                    self.rect = tuple(v+37 for v in late)
+                    self.answer.side_effect = None
+                else:
+                    answers = []
+
+                    def answer(*_):     # 第一次应答时，请求还排在后面
+                        answers.append(1)
+                        if len(answers) == 2:
+                            self.rect = late
+                        return 1, 0
+                    self.answer.side_effect = answer
+                native.begin_window_pos()
+                if first == '玩家先拖动' and len(answers) < 2:
+                    self.rect = late    # 没等它执行就居中，随后窗口又被它挪走
+                self.assertIsNone(native.hwnd_window._oksp_pending)
+                self.assertEqual(self.rect, centered)
 
     def test_window_pos_reports_drift_to_ok(self):
         native = self.window_fixture()
