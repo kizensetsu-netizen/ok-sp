@@ -235,6 +235,20 @@ class PauseTests(unittest.TestCase):
         self.assertIsNone(decision.action)
         self.assertEqual(wait.last, '暂停菜单')
 
+    def test_unreadable_picture_waits_out_a_load(self):
+        """过门后画面读不清多半是在读盘。认不出菜单的 15 秒不能把这一轮停掉。"""
+        self.words = {}
+        for pressed in (False, True):
+            with self.subTest(pressed=pressed):
+                wait = PauseWait(0., special.pause_save_action, 75.)
+                if pressed:
+                    wait.pressed(0.)
+                for now, timeout in ((14., False), (28., False), (42., False), (56., False), (70., False),
+                                     (84.99, False), (85., True)):
+                    decision = wait.step(lambda: now, self.frame, self.task, None)
+                    self.assertEqual((decision.timeout, decision.action), (timeout, None), now)
+                    self.assertEqual(wait.last, '画面读不清')
+
 
 class DoorWaitTests(unittest.TestCase):
     def test_deadlines(self):
@@ -287,7 +301,7 @@ class DoorWaitTests(unittest.TestCase):
                                        ('续订客房', (1742, 988)) if f[0] == 'renew' else None))
         cases = (
             ('连续两次错房', GAP + [WRONG]*2, [], .12, CONFLICT, [], []),
-            ('一直读不到房号', GAP + [BLANK]*700, [], 90.12,
+            ('一直读不到房号', GAP + [BLANK]*700, [], 164.97,
              '未确认完整暂停菜单，无法保留进度重进，已停止输入。最后画面：画面读不清。', [LOADING], [REENTER]),
             ('原房停住后续订', GAP + SAME + back + [START]*6,
              [('esc', 30.), ('hotel_保留进度', 30.7), ('hotel_续订客房', 31.51), ('f', 33.35)], 33.79, STOP, [STILL],
@@ -307,6 +321,53 @@ class DoorWaitTests(unittest.TestCase):
                 self.assertEqual(actions, ['w'] + [a for a, _ in sent])
                 self.assertEqual([round(t-game.walked[0], 2) for t in game.sent_at[1:]], [t for _, t in sent])
                 self.assertAlmostEqual(game.taken[-1]-game.walked[0], elapsed)
+
+    def test_room_11_unreadable_does_not_stop_before_room_12(self):
+        """反馈里的状态：确认房号 (11, 12)，这一帧读不出，难度读不出。菜单没确认也不能停在这一轮。"""
+        game = flow.HotelFlowTests()
+        gone = [scene('door', (11, 12), 'I')]*4 + [scene('dim')]
+        frames = gone + [BLANK]*800 + [scene('unknown', (12, 12), 'I')]*280 + END
+        message, actions = game.simulate(frames, count=1)
+        self.assertEqual(actions, ['w'])  # 已经到了下一间，不再按 Esc 重进
+        self.assertIn('保留进度重进；确认房号=(11, 12)，本帧=None，本帧难度=未读到；',
+                      game.told('旅馆定位'))
+        self.assertNotIn('未确认完整暂停菜单', message)
+        self.assertEqual(game.rooms(), ['11/12', '12/12'])
+        self.assertIn('已读到末房', message)
+
+    def test_room_changes_after_esc_and_the_picture_is_unreadable(self):
+        """按下 Esc 时人正好被带进下一间：读图超过 15 秒也不停，读到新房号后接着重进。"""
+        game = flow.HotelFlowTests()
+        with (patch.object(hotel.hotel_special, 'pause_save_action', new=lambda f, *a:
+                           ('保留进度', (210, 898)) if f[0] == 'pause' else None),
+              patch.object(hotel.hotel_entry, 'renew_action', new=lambda f, *a, **kw:
+                           ('续订客房', (1742, 988)) if f[0] == 'renew' else None)):
+            message, actions = game.simulate(
+                GAP + SAME + [BLANK]*200 + [START]*3 + [scene('pause')]*5 + [scene('renew')]*5 + [START]*6 + END,
+                count=1)
+        self.assertEqual((message, actions),
+                         (STOP, ['w', 'esc', 'esc', 'hotel_保留进度', 'hotel_续订客房', 'f']))
+        self.assertEqual(game.rooms(), ['2/12', '3/12'])
+
+    def test_fight_starts_in_the_next_room_while_waiting_for_the_menu(self):
+        game = flow.HotelFlowTests()
+        message, actions = game.simulate(GAP + [BLANK]*650 + [scene('battle')]*3 + END, count=1)
+        self.assertIn(REENTER, game.told('旅馆重进'))
+        self.assertEqual((message, actions), (STOP, ['w', 'combat']))
+        self.assertEqual(game.rooms(), ['2/12', '3/12'])
+
+    def test_disk_load_does_not_use_up_the_pause_menu_wait(self):
+        """主线「读盘时不计时」要管到等暂停菜单。加载超过 15 秒，菜单出来仍要点保留进度。"""
+        game = flow.HotelFlowTests()
+        pages = [scene('loading')]*200 + [scene('pause')]*5 + [scene('renew')]*5
+        with (patch.object(hotel, 'loading_percent', new=lambda f, _: '40%' if f[0] == 'loading' else None),
+              patch.object(hotel.hotel_special, 'pause_save_action', new=lambda f, *a:
+                           ('保留进度', (210, 898)) if f[0] == 'pause' else None),
+              patch.object(hotel.hotel_entry, 'renew_action', new=lambda f, *a, **kw:
+                           ('续订客房', (1742, 988)) if f[0] == 'renew' else None)):
+            message, actions = game.simulate(GAP + SAME + pages + [START]*6 + END, count=1)
+        self.assertNotIn('未确认完整暂停菜单', message)
+        self.assertEqual(actions, ['w', 'esc', 'hotel_保留进度', 'hotel_续订客房', 'f'])
 
     def test_renew_waits_through_gift_and_partial_menu(self):
         game = flow.HotelFlowTests()

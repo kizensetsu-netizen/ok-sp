@@ -33,7 +33,8 @@ from src.daily_flow.modules import (
 from src.daily_flow.modules.hotel_progress import HotelProgress, HotelRound
 from src.daily_flow.modules.hotel_sight import EVENT, START, DoorEyes
 from src.daily_flow.modules.hotel_wait import (
-    DoorWait, HAND_SECONDS, HANDS_OFF, LOAD_SECONDS, MAX_PASSES, NEXT_DOOR, PauseWait, TAKEN_OVER,
+    DoorWait, HAND_SECONDS, HANDS_OFF, LOAD_SECONDS, MAX_PASSES, NEXT_DOOR, PAUSE_SECONDS, PauseWait,
+    TAKEN_OVER,
 )
 from src.daily_flow.modules.hotel_walk import ARRIVED, GATE, GONE, ChestSearch, DoorWalker, walk_through, walk_to
 from src.daily_flow.ocr import keep, read_region_words as _read
@@ -325,11 +326,11 @@ def run_hotel(task, native, lease, journal, receipt=None):
             return False
         previous = last_problem = None
         task.info_set('旅馆重进', status)
-        pause = PauseWait(monotonic(), hotel_special.pause_save_action)
+        pause = PauseWait(monotonic(), hotel_special.pause_save_action, LOAD_SECONDS-PAUSE_SECONDS)
         return True
 
-    def wait_pause(frame, raw, tier, cards):
-        nonlocal pause, speedrun_state, speedrun_deadline, speedrun_last_action
+    def wait_pause(frame, raw, tier, cards, battle=None):
+        nonlocal pause, changed, previous, speedrun_state, speedrun_deadline, speedrun_last_action
         saving = door_wait.phase == 'pause'
         if saving:
             diagnose('保留进度重进', raw, tier=tier)
@@ -340,7 +341,14 @@ def run_hotel(task, native, lease, journal, receipt=None):
             if reason:
                 return stop(reason)
         room = raw if raw == run.room and authorized else None
-        decision = pause.step(monotonic, frame, task, room)
+        arrived = saving and run.room != door_wait.reenter_room  # 等菜单时人已经进了下一间，不用再重进
+        skip = arrived and (battle == 'on' or pause.untouched)
+        decision = None if skip else pause.step(monotonic, frame, task, room)
+        if skip or arrived and decision.timeout:
+            pause = previous = door_wait.phase = door_wait.reenter_room = None
+            changed = monotonic()
+            task.info_set('旅馆重进', f'已经进了 {run.room[0]}/{run.room[1]}，不用重进，接着打')
+            return None
         if decision.timeout:
             if saving:
                 return stop(f'未确认完整暂停菜单，无法保留进度重进，已停止输入。最后画面：{pause.last}。')
@@ -932,7 +940,7 @@ def run_hotel(task, native, lease, journal, receipt=None):
         nonlocal icon_since
         # 打到一半启动时左上角没有房号，知道是在旅馆里就先接着打，打完再核对房号和难度。
         if (shop_wait or '退房离店' in run.sent
-                or leaving or door_wait.phase or speedrun_state
+                or leaving or door_wait.phase and not (pause and run.next_room) or speedrun_state
                 or run.door_walked and run.room[0] >= run.room[1]):
             return None
         on = detector.step(frame, task, hit)['page'] == 'combat'
@@ -976,6 +984,8 @@ def run_hotel(task, native, lease, journal, receipt=None):
             elif door_wait.phase in ('saved', 'renew_sent'):
                 door_wait.deadline += loader.delay
                 door_wait.button = None  # 见过加载就不再补点保留进度或续订
+            if pause:
+                pause.loaded(loader.delay)
         taken = monotonic()
         battle = battle_view(frame, hit)
         if battle == 'missing':
@@ -1066,7 +1076,7 @@ def run_hotel(task, native, lease, journal, receipt=None):
             continue
 
         if pause:
-            problem = wait_pause(frame, raw, tier, cards)
+            problem = wait_pause(frame, raw, tier, cards, battle)
             if problem:
                 return problem
             continue

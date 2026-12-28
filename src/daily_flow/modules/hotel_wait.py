@@ -27,19 +27,31 @@ def stop(message):
     return Decision(stop=message)
 
 
+PAUSE_SECONDS = 15.
 ESC_AGAIN = 3.5  # 开箱动画里按的 Esc 游戏不收，隔这么久没看到暂停页才再按
 
 
 class PauseWait:
     """速刷退出和保留进度都先等同一张暂停页。"""
 
-    def __init__(self, now, button):
-        self.deadline = now + 15.
+    def __init__(self, now, button, unread=0.):
+        self.deadline = now + PAUSE_SECONDS
+        self.unread_until = now + unread  # 这之前画面读不清多半是过门读图，不算进等菜单的时间
         self.button = button
         self.last_action = self.close_after = now
         self.menu = False
         self.menu_at = self.sent_at = float('-inf')
         self.blank = None
+
+    def loaded(self, delay):
+        """读盘用掉的时间不算进等待。"""
+        self.deadline += delay
+        self.unread_until += delay
+
+    @property
+    def untouched(self):
+        """还没按过 Esc，也没见过暂停菜单。"""
+        return self.sent_at == self.menu_at == float('-inf')
 
     def pressed(self, now):
         """Esc 已经发完。从这一刻算隔了多久，不把认画面和发键的时间算进去。"""
@@ -71,6 +83,8 @@ class PauseWait:
     def step(self, clock, frame, task, room):
         now = clock()
         self.last, action = self.read(frame, task, room)
+        if self.last == '画面读不清' and now < self.unread_until:
+            self.deadline = max(self.deadline, now + PAUSE_SECONDS)
         if clock() >= self.deadline:
             return Decision(timeout=True)
         previous = self.blank
