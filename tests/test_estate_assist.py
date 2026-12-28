@@ -1,5 +1,6 @@
 """地产协助：用一个小状态机代替游戏走完整流程，再单独核对几条读画面的规则。不启动游戏，不发真实输入。"""
 from contextlib import ExitStack
+from dataclasses import replace
 from functools import cache
 import json
 from pathlib import Path
@@ -7,7 +8,7 @@ import sys
 import tempfile
 from types import SimpleNamespace as NS
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 try:
     import numpy as np
@@ -15,12 +16,13 @@ try:
     from src.daily_flow.contracts import ModuleResult, ModuleStatus
     from src.daily_flow.failure import note_cause
     from src.daily_flow.journal import ActionJournal, _ACTION_CHECK
-    from src.daily_flow.modules import estate_assist as assist, estate_assist_ui as ui, gift_ui
+    from src.daily_flow import estate_runner
+    from src.daily_flow.modules import estate, estate_assist as assist, estate_assist_ui as ui, gift_ui
     from src.daily_flow.orchestrator import DailyOrchestrator
     from src.daily_flow.report import DailyReport
     from src.daily_flow.window_retry import INTERRUPTIONS, blocked, hard_stop
-    from src.estate import CITY, ESTATE, HOME, MENU, UNKNOWN
-    from src.estate_run import INCOME_STATE, REJECT
+    from src.estate import CITY, ESTATE, HOME, MENU, UNKNOWN, View
+    from src.estate_run import ESC, INCOME, INCOME_STATE, REJECT
     from tests.test_daily_flow_estate import load_task
 except ModuleNotFoundError as error:
     if error.name not in ('numpy', 'cv2'):
@@ -681,6 +683,189 @@ class DailyTests(Fakes):
         report, order = self.daily(game, **{assist.ENABLED: True})
         self.assertEqual((order, game.page), (['estate', 'mail'], 'world'))
         self.assertIs(self.result(report).status, ModuleStatus.FAILED)
+
+
+class Town(Game if assist else object):
+    """两项都是真的时用的游戏：地产页带完整读数，记下依次到过哪些页面。"""
+
+    def __init__(self, *buttons, view='ready', **more):
+        self.pages, self.view = [], view
+        self.missing = 0                        # 停在地产页时，接下来几次看画面认不出来
+        super().__init__(*buttons, **more)
+
+    @property
+    def page(self):
+        return self.pages[-1]
+
+    @page.setter
+    def page(self, value):
+        self.pages.append(value)
+
+    def read_estate(self, task, frame, threshold):
+        if self.missing and self.page == 'estate':
+            self.missing -= 1
+            return NS(page=UNKNOWN), [], []
+        view, boxes, logs = super().read_estate(task, frame, threshold)
+        if view.page == ESTATE:
+            view = reading(self.view)
+            boxes = [NS(name=INCOME, center=lambda: (360, 112))]
+        else:
+            view = View(view.page)
+        return view, boxes, logs
+
+    def press(self, action):
+        """城市地产那一项的输入。"""
+        if action == ESC:
+            self.esc(lambda: None)
+        elif action == INCOME:
+            assert self.page == 'estate' and self.view == 'ready', '不该领取'
+            self.view = 'paid'
+        else:
+            self.click(action, (400, 588) if action == CITY else (522, 588))
+
+
+def reading(name):
+    """地产页的读数：可领、刚领完、冷却中、里程碑没读到。"""
+    ready = View(ESTATE, (33, 0), (1, 0), (90, 40), True, None, (10, 30), 1, False, False)
+    return {'ready': ready,
+            'paid': replace(ready, amount=(0, 0), balance=(123, 40), available=False, cooldown=299),
+            'cooling': replace(ready, amount=(0, 0), available=False, cooldown=150),
+            'vague': replace(ready, amount=(0, 0), available=False, cooldown=150, milestone_ready=None)}[name]
+
+
+THERE = ['world', 'menu', 'city', 'estate']
+HOMEWARD = ['city', 'menu', 'world']
+
+
+@unittest.skipIf(assist is None, '需要 NumPy 与 OpenCV')
+class HandoverTests(Fakes):
+    """城市地产和地产协助都是真的，由总调度挨着跑：只进一次、只退一次。"""
+
+    def daily(self, game, order=('estate', 'estate_assist', 'mail'), on=('estate', 'estate_assist', 'mail'), after=None, limit=0):
+        """按 order 的先后跑一轮，返回报告。after 在第一项做完时调用，用来换掉画面。"""
+        native = self.native(game)
+        task, _ = load_task()
+        native.confirmed = lambda action: setattr(native, 'pending', None)
+        native.pending = None
+
+        def send(action, _boxes):
+            native.pending = action if action == INCOME else None
+            game.press(action)
+        native.send = send
+        task.executor.interaction = NS(foreground_input=lambda: native, estate_input=lambda: native)
+        task.executor.method = NS(hwnd_window=native.hwnd_window)
+        task.info_set, task.check_exit_policy = self.info.__setitem__, lambda: None
+        task.wait_window_ready = lambda *_: True
+        task.sleep = lambda seconds: setattr(game, 'now', game.now + seconds)
+        task.recover_daily = self.recover = Mock(return_value=None)
+        task.config.update({'自动执行授权': True, assist.ENABLED: True, '城市地产': True, '邮件': True, '总超时（秒）': limit})
+        self.mail, self.options = [], {}
+        modules = [module for module in task.build_modules() if module.module_id in on]
+        for module in modules:
+            module.order = order.index(module.module_id)
+            if module.module_id == 'mail':
+                module.run = lambda *_, **__: self.mail.append(game.page) or ModuleResult(
+                    'mail', ModuleStatus.COMPLETED, '邮件', returned_home=True)
+                continue
+
+            def run(*args, real=module.run, name=module.module_id, **options):
+                self.options[name] = options
+                result = real(*args, **options)
+                if after and name == order[0]:
+                    after()
+                return result
+            module.run = run
+
+        def reader(_task, driver):
+            def next_image():
+                driver.check()
+                game.now += .1
+                next_image.frame, next_image.result = game.blank, game.read_estate(None, None, .75)
+                return next_image.result
+            return next_image
+        clock = lambda: game.now
+        with (self.patched(game), patch.object(estate.EstateModule, '_next_image', staticmethod(reader)),
+              patch.object(estate, 'monotonic', clock), patch.object(estate_runner, 'monotonic', clock)):
+            return DailyOrchestrator(task, modules, ActionGateway(task, self.journal), config=task.config, clock=clock).run()
+
+    def statuses(self, report):
+        return [module.status for module in report.modules]
+
+    def test_income_then_assist_enters_and_leaves_once(self):
+        for view in ('ready', 'cooling'):
+            with self.subTest(view):
+                game = Town('召回', '协助', view=view)
+                report = self.daily(game)
+                self.assertEqual(game.pages, THERE + ['overview', 'pick', 'overview', 'estate'] + HOMEWARD)
+                self.assertEqual(self.statuses(report), [
+                    ModuleStatus.COMPLETED if view == 'ready' else ModuleStatus.SKIPPED_COOLDOWN,
+                    ModuleStatus.COMPLETED, ModuleStatus.COMPLETED])
+                self.assertEqual((game.sent, self.mail), ([('仲夏夜宴会厅', [0, 1])], ['world']))
+                self.assertEqual((report.overall_status, report.returned_home), ('completed', True))
+                self.assertFalse(self.recover.called)
+
+    def test_assist_then_income_enters_and_leaves_once(self):
+        """玩家把先后换过来也一样。"""
+        for buttons, between in ((('召回', '召回'), []), (('召回', '协助'), ['overview', 'pick', 'overview', 'estate'])):
+            with self.subTest(buttons):
+                game = Town(*buttons)
+                report = self.daily(game, ('estate_assist', 'estate', 'mail'))
+                self.assertEqual(game.pages, THERE + between + HOMEWARD)
+                self.assertEqual((game.view, self.mail, report.overall_status), ('paid', ['world'], 'completed'))
+
+    def test_alone_or_apart_each_goes_home_by_itself(self):
+        for order, on, trips in ((('estate', 'mail', 'estate_assist'), None, 2), (('estate_assist', 'mail', 'estate'), None, 2),
+                                 (('estate', 'mail'), None, 1), (('estate_assist', 'mail'), None, 1),
+                                 (('estate',), None, 1), (('estate_assist',), None, 1)):
+            with self.subTest(order):
+                game = Town('召回', '召回')
+                report = self.daily(game, order, on or order)
+                self.assertEqual(game.pages, ['world'] + (THERE[1:] + HOMEWARD)*trips)
+                self.assertEqual((set(map(str, self.options.values())), report.returned_home), ({'{}'}, True))
+
+    def test_incomplete_income_goes_home_first(self):
+        game = Town('召回', '召回', view='vague')
+        report = self.daily(game)
+        self.assertEqual(game.pages, ['world'] + (THERE[1:] + HOMEWARD)*2)
+        self.assertEqual(self.statuses(report)[:2], [ModuleStatus.UNCONFIRMED, ModuleStatus.SKIPPED_NO_WORK])
+        self.assertNotIn('start_page', self.options['estate_assist'])
+
+    def test_assist_that_left_something_goes_home_first(self):
+        game = Town('召回', '看不清', total=3)
+        report = self.daily(game, ('estate_assist', 'estate', 'mail'))
+        self.assertIs(report.modules[0].status, ModuleStatus.PARTIAL)
+        self.assertEqual(game.pages.count('world'), 3)
+        self.assertNotIn('start_page', self.options['estate'])
+
+    def test_locked_assist_is_not_waited_for(self):
+        self.play(Game('召回', '协助', start='swallowed'))     # 留下一笔没核清的派遣
+        self.assertTrue(self.own.has_pending())
+        game = Town('召回', '召回')
+        report = self.daily(game)
+        self.assertEqual(game.pages, THERE + HOMEWARD)
+        self.assertIs(report.modules[1].status, ModuleStatus.SKIPPED_PENDING)
+        self.assertEqual(self.options, {'estate': {}})
+
+    def test_the_second_looks_again_and_walks_when_it_is_elsewhere(self):
+        for order in (('estate', 'estate_assist', 'mail'), ('estate_assist', 'estate', 'mail')):
+            with self.subTest(order):
+                game = Town('召回', '召回')
+                report = self.daily(game, order, after=lambda: setattr(game, 'page', 'world'))
+                self.assertEqual(game.pages, THERE + ['world'] + THERE[1:] + HOMEWARD)
+                self.assertEqual((self.options[order[1]], report.overall_status), ({'start_page': ESTATE}, 'completed'))
+
+    def test_the_assist_walks_again_when_the_page_is_not_recognised(self):
+        game = Town('召回', '召回')
+        report = self.daily(game, after=lambda: setattr(game, 'missing', 30))
+        self.assertEqual(game.pages, THERE + HOMEWARD + THERE[1:] + HOMEWARD)
+        self.assertEqual((game.missing, report.overall_status), (0, 'completed'))
+
+    def test_out_of_time_between_the_two_sends_nothing_more(self):
+        game = Town('召回', '召回')
+        report = self.daily(game, after=lambda: setattr(game, 'now', game.now + 1000), limit=900)
+        self.assertEqual((game.pages, self.mail), (THERE, []))
+        self.assertEqual(self.statuses(report)[1:], [ModuleStatus.PENDING]*2)
+        self.assertEqual((report.overall_status, report.returned_home), ('timed_out', False))
 
 
 @unittest.skipIf(assist is None, '需要 NumPy 与 OpenCV')

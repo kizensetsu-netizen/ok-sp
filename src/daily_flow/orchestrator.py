@@ -160,9 +160,8 @@ class DailyOrchestrator:
             **fields,
         )
 
-    def _run_once(self, module: DailyModule, lease, keep_menu: bool) -> ModuleResult:
+    def _run_once(self, module: DailyModule, lease, options: dict) -> ModuleResult:
         try:
-            options = {'keep_menu': True} if keep_menu else {}
             result = module.run(self.task, lease, self.actions, **options)
         except Exception as error:
             if self.propagate_exceptions and isinstance(error, self.propagate_exceptions):
@@ -175,7 +174,7 @@ class DailyOrchestrator:
                 module, ModuleStatus.FAILED, '模块返回了无效结果。', returned_home=False)
         return result
 
-    def _run_resumable(self, module: DailyModule, lease, keep_menu: bool,
+    def _run_resumable(self, module: DailyModule, lease, options: dict,
                        report: DailyReport) -> tuple[ModuleResult, bool]:
         """弹窗或失焦打断本步骤时，只读等待窗口恢复，再从本步骤继续。
 
@@ -188,7 +187,7 @@ class DailyOrchestrator:
         seen = None  # 已出现过的回执身份 (提交, 核验)；只有带回执身份的模块（历练）才会有。
         while True:
             INTERRUPTIONS.clear()
-            result = self._run_once(module, lease, keep_menu)
+            result = self._run_once(module, lease, options)
             own = (result.actions, result.verified_actions)
             receipts = _receipts(result)
             if receipts is not None:
@@ -334,6 +333,7 @@ class DailyOrchestrator:
             self.actions.clock = self.clock
             stopped = timed_out = False
             continued = False
+            handed = ''  # 上一项留下的共用页面，只交给紧接着的这一项
             for index, module in enumerate(enabled):
                 check_task_runtime(self.task)
                 if stopped:
@@ -415,9 +415,19 @@ class DailyOrchestrator:
                              and (following is None or (
                                  getattr(following, 'supports_menu', False) is True
                                  and self._evidence(following) in AUTO_EVIDENCE)))
+                # 两项挨着、在同一个页面里做时，前一项做完留在那里，后一项用新画面确认后接着做。
+                # 中间隔着别的项目，或后一项被锁定、不能执行时，照常各自回大世界。
+                neighbour = enabled[index+1] if index + 1 < len(enabled) else None
+                shared = getattr(module, 'shared_page', '')
+                keep_page = bool(shared and neighbour is not None and not locked(neighbour)
+                                 and getattr(neighbour, 'shared_page', '') == shared
+                                 and self._evidence(neighbour) in AUTO_EVIDENCE)
+                options = {name: value for name, value in (
+                    ('keep_menu', keep_menu), ('keep_page', keep_page), ('start_page', handed)) if value}
+                handed = ''
                 scope = root.for_module(module.module_id) if isinstance(root, ActionJournal) else root
                 self.actions.journal = scope
-                result, stop_round = self._run_resumable(module, lease, keep_menu, report)
+                result, stop_round = self._run_resumable(module, lease, options, report)
                 self.actions.journal = root
                 # 仅进入识别逻辑不能证明继续执行。只读完成与真正派发的动作都算进展。
                 if locks and (result.status in _DONE or result.actions > 0 or result.verified_actions > 0):
@@ -446,6 +456,13 @@ class DailyOrchestrator:
                         ModuleStatus.PARTIAL)):
                     result.returned_menu = False
                     result.returned_home = False
+                # 共用页面只在顺利做完时交接，其余情况按没有回到大世界处理。
+                if result.returned_page:
+                    result.returned_home = False
+                    if keep_page and result.returned_page == shared and result.status in _DONE:
+                        handed = shared
+                    else:
+                        result.returned_page = ''
                 can_follow = next((m for m in enabled[index+1:] if not locked(m) and self._evidence(m) in AUTO_EVIDENCE), None)
                 recover = getattr(self.task, 'recover_daily', None)
                 halt = (getattr(module, 'halt_on_failure', False) is True
@@ -499,7 +516,7 @@ class DailyOrchestrator:
                     stopped = True
                     report.notes.append(
                         f'{result.display_name()} 未完成，按该模块要求停止后续自动输入。')
-                elif result.returned_home is not True and not result.returned_menu:
+                elif result.returned_home is not True and not result.returned_menu and not handed:
                     stopped = True
                     report.notes.append(
                         f'{result.display_name()} 未确认返回主界面，停止后续自动模块。')
@@ -521,7 +538,8 @@ class DailyOrchestrator:
             elif any(result.status is ModuleStatus.NOT_RETURNED
                      or (result.status not in {
                          ModuleStatus.NOT_IMPLEMENTED, ModuleStatus.PENDING, ModuleStatus.NOT_AUTHORIZED}
-                         and result.returned_home is not True and not result.returned_menu)
+                         and result.returned_home is not True and not result.returned_menu
+                         and not result.returned_page)
                      for result in report.modules):
                 status = 'not_returned'
             elif timed_out:

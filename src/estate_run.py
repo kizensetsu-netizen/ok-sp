@@ -120,6 +120,7 @@ class EstateRun:
         self.expected = HOME
         self.deadline = now + 30  # 首轮含 OCR 初始化
         self.returning = self.finished = self.home = False
+        self.stay = self.stayed = False  # 下一项也在地产页做：顺利做完就停在这里，不返回
         self.pending = None
         self.pending_since = None
         self.settled_at = None
@@ -224,6 +225,9 @@ class EstateRun:
         return action
 
     def _leave(self, now):
+        if self.stay and not self.incomplete_evidence:
+            self.finished = self.stayed = True
+            return None
         self.returning = True
         return self._send(ESC, CITY, now)
 
@@ -394,5 +398,5 @@ class EstateRun:
         return self._send(self.pending, ESTATE, now)
 
     def report(self, scope='独立窗口'):
-        title = '已返回主界面' if self.home else '未确认返回主界面'
+        title = '已返回主界面' if self.home else '留在地产页，接着做下一项' if self.stayed else '未确认返回主界面'
         return '\n'.join(['城市地产 · ' + scope, *self.notes, title])

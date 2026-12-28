@@ -76,6 +76,8 @@ class ModuleResult:
     returned_menu: bool = False
     # 玩法确认只做了导航，允许按已识别的返回按钮退出。仅供本次交接，不写进报告。
     navigation_only: bool = field(default=False, kw_only=True)
+    # 做完后留在与下一项共用的页面，写页面名。仅供紧接着的那一项交接，不写进报告。
+    returned_page: str = field(default='', kw_only=True)
 
     def display_name(self) -> str:
         return self.title or self.module_id

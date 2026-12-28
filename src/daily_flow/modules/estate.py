@@ -88,6 +88,7 @@ class EstateModule:
     config_key = '城市地产'
     order = 10
     evidence_level = EvidenceLevel.LIVE_PARTIAL
+    shared_page = ESTATE  # 和地产协助挨着做时，在这一页交接
 
     def __init__(self):
         self._resume = None
@@ -260,7 +261,7 @@ class EstateModule:
                 except TypeError:
                     diagnosis = diag()
             note = cycle.error + ('；' + diagnosis if diagnosis else '')
-        elif not flow.home:
+        elif not flow.home and not getattr(flow, 'stayed', False):
             status = ModuleStatus.NOT_RETURNED
             note = '；'.join((*cycle.notes, '未确认返回主界面。'))
         elif cycle.incomplete_evidence:
@@ -287,10 +288,11 @@ class EstateModule:
             verified_actions=cycle.verified_actions,
             returned_home=flow.home,
             navigation_only=not cycle.pending and not cycle.mutating_actions and not cycle.error,
+            returned_page=ESTATE if getattr(flow, 'stayed', False) else '',
             note=note,
         )
 
-    def run(self, task, lease, gateway) -> ModuleResult:
+    def run(self, task, lease, gateway, *, keep_page=False, start_page='') -> ModuleResult:
         # 只接受同一轮的返回记录；新一轮（新租约或网关）一律丢弃，照常从起始页开始。
         resume, self._resume = getattr(self, '_resume', None), None
         if resume is not None and not (resume.lease is lease and resume.gateway is gateway):
@@ -306,7 +308,11 @@ class EstateModule:
             next_image = self._next_image(task, driver)
             if resume is not None:
                 return self._resume_return(task, lease, gateway, driver, next_image, flow, resume, errors)
-            start, gap = self._initial_page(task, next_image, lease)
+            start = None
+            if start_page == ESTATE and self._return_page(task, next_image, lease, flow, gateway)[0] == ESTATE:
+                start = ESTATE  # 上一项留在这里，已用两张新画面确认
+            if start is None:
+                start, gap = self._initial_page(task, next_image, lease)
             if start is None:
                 return ModuleResult(
                     module_id=self.module_id,
@@ -320,6 +326,9 @@ class EstateModule:
             # 起始页只读复核可能读满 8 帧：确认后再建本轮流程，导航时限从这里起算（#92）。
             flow = EstateRun(monotonic(), stop_uncertain=True, income_status_only=True)
             flow.expected = start
+            flow.stay = keep_page
+            if start == ESTATE:
+                flow.dispatched('地产', monotonic())  # 没有点入口，入页时限从确认时起算
             if journal is not None:
                 def describe(plan):
                     if plan.target_key == INCOME:
