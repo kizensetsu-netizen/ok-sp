@@ -48,10 +48,10 @@ TITLE_RECORD = ("_ok_title_started_pid", "_ok_title_started_at", "_ok_title_seen
 CHILD_SESSION = "ChildSession"  # OK 中截图方式和输入方式共用的名字
 AUTO_START_GAME = "auto_start_game"  # configs/child_session.json 里的开关，OK 自己没有这一项
 
-_KEY_VK = {"space": 32, "w": 87, "a": 65, "d": 68, "s": 83, "q": 81, "e": 69, "f": 70,
+_KEY_VK = {"space": 32, "w": 87, "a": 65, "d": 68, "s": 83, "q": 81, "e": 69, "f": 70, "v": 86, "m": 77,
            "2": 50, "3": 51, "4": 52,
            "shift": 16, "lshift": 160, "rshift": 161, "ctrl": 17, "alt": 18, "esc": 27, "f2": 113}
-_WATCH_FIRST = ("f2",)  # 旧 agent 不查这些键有没有被玩家按着；它没有报告会查时不发送
+_WATCH_FIRST = ("f2", "v", "m")  # 旧 agent 不查这些键有没有被玩家按着；它没有报告会查时不发送
 _BUTTON_VK = {"left": 1, "right": 2, "middle": 4, "mouse4": 5, "mouse5": 6, "xbutton1": 5, "xbutton2": 6}
 _MOUSE_NAMES = ("left", "right", "middle", "mouse4", "mouse5", "xbutton1", "xbutton2")
 
@@ -959,7 +959,7 @@ class ChildInputBase:
     def activity_keys(self, keys, seconds, guard, release_when=None):
         if keys == ("space",):
             allowed = seconds in (.07, .95) or (seconds == 1.1 and release_when is not None)
-        elif keys in (("f",), ("esc",)):
+        elif keys in (("f",), ("esc",), ("v",), ("m",)):
             allowed = (seconds == .06 and release_when is None
                        or keys == ("f",) and seconds == 2.2 and callable(release_when))  # QTE 按住
         elif keys in (("a",), ("d",)):

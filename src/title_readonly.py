@@ -29,6 +29,7 @@ def title_screen(frame, task):
                          ('menu_anchor', (250, 255, 475, 355)),
                          ('menu_label', (490, 568, 632, 644)),
                          ('hud_tab', (1780, 1008, 1895, 1069)),
+                         ('hud_tab', (1780, 966, 1895, 1027)),
                          ('obtained', (874, 182, 1046, 284)),
                          ('close_text', (814, 932, 1106, 1030))):
             spec = Feature('sp_auto_' + key, tuple(value / size for value, size in

@@ -28,7 +28,10 @@ class SpaceWatch(Watch):
 
 def lines(frame, task):
     """右侧文字从图标右边读起。名字和数量可能分成几个框，只拼同一行。"""
-    words = read(frame, task, (1672, 378, 1916, 574), scale=2)
+    return pickup_rows(read(frame, task, (1672, 378, 1916, 574), scale=2))
+
+
+def pickup_rows(words):
     rows = []
     for text, (x, y) in sorted(words, key=lambda word: word[1][1]):
         if not rows or y-rows[-1][0] > 12:
@@ -49,8 +52,10 @@ class Pickups:
         self.total = Counter()
 
     def see(self, frame, task):
+        return self.update(lines(frame, task))
+
+    def update(self, current):
         """旧行只会停留、下移或从底部消失。满屏同名时，靠纵坐标认出上方的新行。"""
-        current = lines(frame, task)
         # 淡出时中间一行可能暂时读不全。其余行还在原位就保留夹在中间的旧行。
         if 0 < len(current) < len(self.before) and all(
                 any(item == old and abs(y-last) <= JITTER for last, old in self.before) for y, item in current):
@@ -75,11 +80,18 @@ def summary(total):
 
 class GatherRun(street.HuntRun):
     NAME = '自动采集'
+    pickups = Pickups
+    leap = 5        # 录制时相邻两张画面隔开更多米，就当作定位丢了
+    linger = 1      # 走完再等多少秒，最后一步的文字可能在松开 W 后才出现
     # 即使人比图钉近，也要从同一落点开始。
     already_near = BountyRun.already_near
 
     def say(self, text):
         self.task.info_set(PROGRESS, text)
+
+    def arrived(self, frame):
+        """录制时不用按 F10 也该收尾的画面。"""
+        return False
 
     def land(self, spot):
         self.say(f'前往{spot}')
@@ -108,13 +120,13 @@ class GatherRun(street.HuntRun):
         self.sure = None
         return route, ground
 
-    def record(self, routes, spot):
-        route, ground = self.land(spot)
-        points, pickups = [dict(位置=[0, 0])], Pickups()
+    def take(self, route, ground, ready=READY):
+        """玩家从落点走，按 F10 结束。返回走过的点、捡到的、用时，和是不是丢了定位。"""
+        points, pickups = [dict(位置=[0, 0])], self.pickups()
         presses = deque()
         watch = SpaceWatch(lambda _, t: presses.append(t), lambda *_: None)
         try:
-            self.say(READY)
+            self.say(ready)
             began = street.monotonic()
             lost = self.capture(route, ground, points, pickups, presses, began)
             seconds = street.monotonic()-began
@@ -124,9 +136,13 @@ class GatherRun(street.HuntRun):
             self.say('小地图定位丢失，已停下')
         if len(points) == 1:
             raise RuntimeError('没有录到可走的路段，未保存路线')
+        return points, pickups, round(seconds, 2), lost
+
+    def record(self, routes, spot):
+        points, pickups, seconds, lost = self.take(*self.land(spot))
         stamp = now()
         name = f'{spot} {stamp}'
-        routes.saved[name] = dict(巡逻点=str(spot), 日期=stamp, 轨迹=clean(points), 原始轨迹=points, 录制秒数=round(seconds, 2))
+        routes.saved[name] = dict(巡逻点=str(spot), 日期=stamp, 轨迹=clean(points), 原始轨迹=points, 录制秒数=seconds)
         routes.save()
         if lost:
             return f'小地图定位丢失，已保存前面的路段「{name}」'
@@ -155,6 +171,9 @@ class GatherRun(street.HuntRun):
                     mark(previous)
                 lost = False
                 break
+            if self.arrived(frame):
+                lost = False
+                break
             t = street.monotonic()
             at = ground(frame, t) if self.walkable(frame) else None
             if at is None:
@@ -166,7 +185,7 @@ class GatherRun(street.HuntRun):
                 break
             xy = [round(float(v), 2) for v in route.local(at)]     # 小地图给的是 numpy 数，不转就存不了盘
             gap = dist(xy, points[-1]['位置'])
-            if gap > 5:
+            if gap > self.leap:
                 lost = True
                 break
             found = pickups.see(frame, self.task)
@@ -250,11 +269,18 @@ class GatherRun(street.HuntRun):
                 _, at = look()
         return (*at[:2], *ahead(route.axis+angle))
 
+    def start(self, road):
+        """到录这条路时的落点。"""
+        return self.land(SPOT[road['巡逻点']])
+
+    def picked(self, text):
+        self.task.info_set('本条拾取', text)
+
     def walk(self, road):
-        route, ground = self.land(SPOT[road['巡逻点']])
+        route, ground = self.start(road)
         self.say('沿录好的路线走')
-        self.task.info_set('本条拾取', '还没捡到材料')
-        pickups = Pickups()
+        self.picked('还没捡到材料')
+        pickups = self.pickups()
         began = since = street.monotonic()
         self.stretches, self.missed = [], []
         passed = 0
@@ -270,7 +296,7 @@ class GatherRun(street.HuntRun):
             if route.path and route.index > 1:
                 progress(route.offset+route.index-1)
             if pickups.see(frame, self.task):
-                self.task.info_set('本条拾取', summary(pickups.total))
+                self.picked(summary(pickups.total))
 
         # 旧文件只在走的时候剪，保留文件里的原路。
         points = road['轨迹'] if '原始轨迹' in road else clean(road['轨迹'])
@@ -321,8 +347,7 @@ class GatherRun(street.HuntRun):
         self.elapsed = street.monotonic()-began
         self.task.log_info('路段用时 ' + '、'.join(f'{a} 到 {b} 点 {t:.1f} 秒' for a, b, t in self.stretches))
         self.blocked = list(dict.fromkeys(route.blocked))
-        # 最后一步的文字可能在松开 W 后才出现。
-        end = street.monotonic()+1
+        end = street.monotonic()+self.linger
         while street.monotonic() < end:
             frame = self.frame()
             if self.walkable(frame):

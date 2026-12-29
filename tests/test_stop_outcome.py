@@ -1421,6 +1421,8 @@ class KnownTextTests(unittest.TestCase):
         'daily_flow/window_lease.py': (),
         'daily_flow/modules/menu_rewards.py': (),
         'tasks/StreetHuntTask.py': (), 'tasks/GatherTask.py': (),
+        'tasks/HerdTask.py': (), 'daily_flow/modules/herd.py': ('run',),
+        'daily_flow/modules/herd_goal.py': (), 'daily_flow/modules/herd_drops.py': ('summary',),
         'daily_flow/modules/gather.py': ('record', 'run'), 'daily_flow/modules/gather_routes.py': (),
         'gacha/importer.py': ('run',), 'tasks/GachaTask.py': ()}
     # 已逐条看过、不归类的文字。值为样例时表示原文由变量拼成，样例必须能归类；值为说明时按「原因未确定：原句」显示。

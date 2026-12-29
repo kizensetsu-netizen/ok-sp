@@ -124,10 +124,8 @@ def single(frame):
             and _same(strokes[y-2:y+22, x+7:x+24], mark[2:22, 21:34]))
 
 
-def full(frame, task):
-    """目标行读作「击败……：10/10」这类两边相同的数字时返回该数字，「9/10」和读不出时为 None。
-
-    最后一击的闪光会盖住交叉剑约 1 秒，字仍读得清，所以不看图标。读一次约 40 毫秒，只在倒计时消失后使用。"""
+def progress(frame, task):
+    """目标行「击败……：3/10」的两个数字，读不出时为 None。读一次约 40 毫秒。"""
     import cv2
     if not callable(getattr(task, 'ocr', None)):
         return None
@@ -140,7 +138,15 @@ def full(frame, task):
                      threshold=.85, log=False, screenshot=False) or ()
     text = normalize('NFKC', ''.join(w.name for w in sorted(words, key=lambda w: w.x)))
     count = re.search(r'击败.*?(\d+)/(\d+)$', ''.join(text.split()))
-    return count[1] if count and count[1] == count[2] != '0' else None
+    return count.groups() if count else None
+
+
+def full(frame, task):
+    """目标行读作「击败……：10/10」这类两边相同的数字时返回该数字，「9/10」和读不出时为 None。
+
+    最后一击的闪光会盖住交叉剑约 1 秒，字仍读得清，所以不看图标。只在倒计时消失后使用。"""
+    done, total = progress(frame, task) or (None, None)
+    return done if done and done == total != '0' else None
 
 
 def _e_cap(key):

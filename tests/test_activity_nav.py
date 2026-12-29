@@ -122,6 +122,9 @@ class BrightSkyTests(unittest.TestCase):
         with patch('src.daily_flow.modules.pc_ui.unique_hit', match):
             for mode in ('coffee', 'vine'):
                 self.assertEqual(nav.observe(mode, frame, task, hit), ('menu', 'esc'))
+            frame[980:1012] = frame[1022:1054]
+            frame[1022:1054] = 0
+            self.assertEqual(nav.observe('coffee', frame, task, hit), ('menu', 'esc'))
         for mode, markers, action in (
                 ('coffee', dict(coffee_nav_cup=(839, 375), coffee_nav_counter=(837, 433)), ('approach', 'w')),
                 ('vine', dict(vine_nav_cards=(944, 266), vine_nav_title=(946, 312)), ('approach', 'w')),
