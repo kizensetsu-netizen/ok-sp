@@ -480,6 +480,11 @@ class NoClaimTests(SharesCase):
 
 
 class RetryTests(SharesCase):
+    @staticmethod
+    def early_parks(game):
+        """到账核对之前移开鼠标的记录。旧程序不会在这里移开，所以这份断言在旧代码上失败。"""
+        return [(u, k) for u, k, at in game.parks if at < 5]
+
     def finish(self, page, *, lost=False, reveal=None, blocked=False, hover=None, limit=50, count=10):
         gc.collect()
         summary, ready = 'win_summary', preview('1/10', '消耗:5')
@@ -494,11 +499,15 @@ class RetryTests(SharesCase):
         game = Settlement(self.journal, [*START[:3], summary, ready, receipt], 领取次数=count)
         game.config.update({reward_budget.ENABLED: True, reward_budget.TRIP_LIMIT: limit})
         game.task.shared_budget = reward_budget.SharedBudget(game.config)
-        game.moves, game.saved, game.samples = [], [], []
+        game.moves, game.parks, game.saved, game.samples = [], [], [], []
 
         def centre(units, guard):
             guard()
-            game.moves.append((units, game.points[-1][0]))
+            # 收据画面才是原来的到账核对。更早的移开（回合开始、点击空白）另记，
+            # 不能提前放进 moves：capture 一看到 moves 就会露出模板，等待时间就对不上。
+            game.parks.append((units, game.points[-1][0], game.at))
+            if game.at == 5:
+                game.moves.append((units, game.points[-1][0]))
             if blocked:
                 raise WindowTemporarilyBlocked('点击位置被遮挡')
 
@@ -529,6 +538,8 @@ class RetryTests(SharesCase):
                 shown = received(235, title='竞秘失败', marks={'failed': .95, 'again2': .9})
                 game = self.finish(hidden, lost=True, reveal=shown, blocked=blocked)
                 self.assertEqual(game.moves, [(0, 'vine_claim')])
+                self.assertEqual(self.early_parks(game),
+                                 [(0, 'activity_round'), (0, 'activity_loss_summary')])
                 self.assertEqual(game.keys[5:], ['result'], game.result)
                 self.assertGreater(game.samples[-1][0] - game.samples[0][0], 5)
                 self.assertFalse(game.saved)
@@ -548,6 +559,8 @@ class RetryTests(SharesCase):
         hidden = received(235, right='', marks={'again2': .9})
         game = self.finish(hidden, reveal=received(235, marks={'again2': .9}))
         self.assertEqual(game.moves, [(0, 'vine_claim')])
+        self.assertEqual(self.early_parks(game),
+                         [(0, 'activity_round'), (0, 'activity_win_summary')])
         self.assertEqual(game.keys[5:], ['result'], game.result)
         self.assertGreaterEqual(len(game.samples), 15)
 
@@ -575,6 +588,8 @@ class RetryTests(SharesCase):
                 game = self.finish(received(235, left=left, right=right, marks={'exit_free': .95 if left else 0}))
                 self.assertEqual(game.keys[5:], [])
                 self.assertEqual(game.moves, [(0, 'vine_claim')])
+                self.assertEqual(self.early_parks(game),
+                                 [(0, 'activity_round'), (0, 'activity_win_summary')])
                 self.assertEqual(game.saved, [('红藤未识别', next(reversed(game.frames)))])
                 self.assertTrue(10 <= game.samples[-1][0] - game.samples[0][0] + .4 < 10.6)
                 self.assertIn('已核验领取 1/10', game.result)
@@ -586,6 +601,8 @@ class RetryTests(SharesCase):
         for count, limit in ((1, 50), (10, 5)):
             game = self.finish(received(235), count=count, limit=limit)
             self.assertEqual((game.keys[5:], game.moves, game.samples), ([], [], []))
+            self.assertEqual(self.early_parks(game),
+                             [(0, 'activity_round'), (0, 'activity_win_summary')])
             self.assertIn(f'已核验领取 1/{count}，消耗 5 点', game.result)
 
 

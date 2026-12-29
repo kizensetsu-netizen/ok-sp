@@ -75,6 +75,10 @@ VINE_ENTRY_RECHECKS = 12
 # 或牌局内任何操作之后，不再按入口页暂缺处理，交回原等待。
 VINE_ENTRY_CLICKS = ('challenge', 'exit_win')
 VINE_ENTRY_PAGES = {'challenge': '角色页', 'stage': '关卡页'}
+# 点完这些红藤页面后，指针会停在手牌或底部按钮上方（如「回合开始」「点击空白处继续」「下一回合」「确定」「重新挑战」）。
+# 释放左键后短停，再用现有安全移动方式将指针移到桌面中央（归一化 960, 540），避免读手牌时悬停抬牌。
+VINE_PARK_AFTER = frozenset({'round', 'round_win', 'tutorial', 'shop', 'win_summary', 'loss_summary', 'result'})
+VINE_PARK_DELAY = .05
 
 
 def _vine_step(pending_hand, last_click, starting, advancing, shopping):
@@ -310,6 +314,23 @@ def _play(task, native, lease, journal, mode, player_cls, templates):
     idle, idle_tick = 0., changed
     entering, receipts_seen, round_due = True, 0, True
     rounds_seen = 0
+    cursor_park_pending = False
+
+    def park_cursor(delay=0.):
+        nonlocal cursor_park_pending
+        if not hasattr(native, 'center_cursor'):
+            cursor_park_pending = False
+            return
+        try:
+            guard()
+            if delay:
+                task.sleep(delay)
+                guard()
+            native.center_cursor(0, guard)
+        except WindowTemporarilyBlocked:
+            cursor_park_pending = True
+        else:
+            cursor_park_pending = False
 
     def progressed():
         nonlocal idle, idle_tick
@@ -797,6 +818,14 @@ def _play(task, native, lease, journal, mode, player_cls, templates):
             previous = None
             hand_stop = ''
             context = None
+            if (mode == 'vine' and cursor_park_pending and state.get('reason') == '手牌未读全'
+                    and hasattr(native, 'center_cursor')):
+                # 点完回合开始或继续提示后移开鼠标时窗口被短暂遮挡：手牌出现但读不全时再移开一次，不等满 18 秒。
+                cursor_park_pending = False
+                try:
+                    native.center_cursor(0, guard)
+                except WindowTemporarilyBlocked:
+                    pass
             if pending_hand:
                 if decision.status:
                     task.info_set('牌局状态', decision.status)
@@ -894,6 +923,7 @@ def _play(task, native, lease, journal, mode, player_cls, templates):
                     task.info_set('红藤商店', f'{vine_shop_hold}。保留记录，本局不自动购物')
                 vine_new_game_started = False
         if mode == 'vine' and page == 'hand':
+            cursor_park_pending = False
             shop_checked = False
             if round_due and last_click is not None and last_click[0] == 'round':
                 # 新回合首手。上一手有回执后只计一次，回合页与手牌页来回切换不重复计。
@@ -1507,7 +1537,13 @@ def _play(task, native, lease, journal, mode, player_cls, templates):
                     task.info_set('剩余领取次数', count-completed)
                 else:
                     task.info_set('剩余重复次数', repeats)
-            task.sleep(.12 if card else .30 if mode=='vine' else .14)
+            if mode == 'vine' and page in VINE_PARK_AFTER and hasattr(native, 'center_cursor'):
+                park_cursor(VINE_PARK_DELAY)
+                task.sleep(.25)
+            else:
+                if mode == 'vine':
+                    cursor_park_pending = False
+                task.sleep(.12 if card else .30 if mode=='vine' else .14)
         elif 'keys' in state:
             if (mode, page) == ('coffee', 'enter'):
                 if entered_coffee or state['keys'] != ('f',) or state['seconds'] != .06:
