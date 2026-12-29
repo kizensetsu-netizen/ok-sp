@@ -488,7 +488,10 @@ class GachaPage(QWidget):
         elif result.problem:
             self._tell(result.problem, f'读完的 {added} 条已经存好。' if added else '')
         else:
-            show_toast(self, f'导入完成，新增 {added} 条' if added else '已经是最新的，没有新记录', tone='success')
+            text = f'导入完成，新增 {added} 条' if added else '已经是最新的，没有新记录'
+            if result.skipped:
+                text += f'。{result.skipped}'
+            show_toast(self, text, tone='success')
 
     def dispose(self):
         """关软件时让后台线程停下。"""

@@ -288,6 +288,27 @@ class PageTests(unittest.TestCase):
         frame[y-15:y+15, ui.TIME[0]:ui.TIME[1]] = 217   # 名字有了，时间还没出来
         self.assertIsNone(ui.page(frame, self.task))
 
+    def test_dropdown_positions_follow_the_words_that_were_read(self):
+        """每一项的位置就是认到的字。挪动「首演剧目」不能把别的项带走；列表里没有它时也不拿它来推算。"""
+        def placed(words):
+            with patch.object(ui, 'read', lambda *args, **kwargs: list(words.items())):
+                return ui.options(None, None)
+
+        top = {'限时剧目': (588, 442), '限时独白': (588, 494), '固定剧目': (588, 598)}
+        read = {**top, '首演剧目': (588, 520), '固定独白': (588, 650)}
+        self.assertEqual(placed(read), read)  # 五个字都认到了，包括只露出一截的那一行
+        self.assertEqual(placed(top), top)
+        pair = {'首演剧目': (588, 546), '固定剧目': (588, 598)}
+        self.assertEqual(placed(pair), pair)
+        four = {'限时剧目': (588, 442), '限时独白': (588, 494), '固定剧目': (588, 546), '固定独白': (588, 598)}
+        self.assertEqual(placed(four), four)
+        self.assertEqual(placed({}), {})
+        with patch.object(ui, 'read', return_value=[*top.items(), ('固定剧目', (588, 550))]):
+            self.assertEqual(ui.options(None, None), {})
+        # 放大后认到的末行，位置也跟着字走。
+        with patch.object(ui, 'read', side_effect=[list(top.items()), [('固定独白', (590, 641))]]):
+            self.assertEqual(ui.options(None, None), {**top, '固定独白': (590, 641)})
+
     def test_an_empty_pool_needs_the_head_and_the_number(self):
         self.lines, self.times, self.again = [], [], []
         self.arrows = {ui.BACK: False, ui.NEXT: False}
@@ -358,6 +379,7 @@ class Game:
         self.pool, self.number, self.content, self.open, self.lost = '2001', 1, 1, False, False
         self.ready = self.toast = 0.
         self.asked, self.limit, self.refused, self.never = deque(), 17, 0, ()
+        self.absent, self.shut, self.blank = (), False, False  # 下拉框里没有的卡池；列表打不开；打开了却一个字都没有
         self.clicks, self.escapes, self.uid = [], 0, UID
 
     @property
@@ -390,12 +412,13 @@ class Game:
         elif self.place == importer.STAGE and point == self.ICON:
             self.place = importer.BOX
             self.turn_to('2001')
+        elif self.place == importer.BOX and point == ui.FIELD:
+            if not self.shut:
+                self.open = not self.open  # 再点一次是关上
         elif self.place == importer.BOX and self.open:
             pool = {point_: pool for pool, point_ in self.options().items()}[point]
             if pool != self.pool:
                 self.turn_to(pool)
-        elif self.place == importer.BOX and point == ui.FIELD:
-            self.open = True
         elif self.place == importer.BOX and point == ui.NEXT and self.number < self.total and self.now >= self.ready:
             self.number += 1
             if self.ask():
@@ -411,9 +434,9 @@ class Game:
         self.now, self.escapes, self.open = self.now+.1, self.escapes+1, False
         self.place = {importer.BOX: importer.STAGE, importer.STAGE: MENU, MENU: HOME, importer.SECOND: HOME, HOME: MENU}[self.place]
 
-    @staticmethod
-    def options():
-        return {pool: (588, 442+52*n) for n, pool in enumerate(('2001', '3001', '4001', '1001', '1002'))}
+    def options(self):
+        names = [pool for pool in ('2001', '3001', '4001', '1001', '1002') if pool not in self.absent]
+        return {pool: (588, 442+52*n) for n, pool in enumerate(names)}
 
     def page(self):
         if self.now < self.ready or self.pool in self.never:
@@ -429,7 +452,7 @@ class Game:
         frame.place, frame.uid, frame.busy = self.place, self.uid, self.now < self.toast
         frame.sheet = None if frame.doubt else page
         frame.chosen = ui.POOLS[self.pool]
-        frame.options = {ui.POOLS[pool]: point for pool, point in self.options().items()} if self.open else {}
+        frame.options = {} if self.blank or not self.open else {ui.POOLS[pool]: point for pool, point in self.options().items()}
         frame.look = np.random.default_rng(abs(hash(page and page.rows)) if page else 1).integers(0, 255, (8, 8, 3), np.uint8)
         return frame
 
@@ -461,13 +484,20 @@ class FlowTests(unittest.TestCase):
                   main_page=lambda frame, mode: frame.place if frame.place in (HOME, MENU) else None,
                   executor=NS(feature_set=None, method=NS(hwnd_window=window)))
         order = importer.Order(self.store, lambda *said: (seen if seen is not None else []).append(said))
+        original_read = ui.read
+
+        def read(frame, task, area, **kwargs):
+            if area == ui.OPTION_AREA:
+                return list(frame.options.items())
+            return original_read(frame, task, area, **kwargs)
+
         screens = dict(
             page=lambda frame, task: frame.sheet if frame.place == importer.BOX else None, table=lambda frame: frame.look,
             doubt=lambda frame, task: frame.doubt,
             busy=lambda frame, task: frame.busy, box=lambda frame, task: frame.place == importer.BOX,
             stage=lambda frame, task: game.ICON if frame.place == importer.STAGE else None,
             entry=lambda frame, task: game.ENTRY if frame.place == MENU else None, uid=lambda frame, task: frame.uid,
-            chosen=lambda frame, task: frame.chosen, options=lambda frame, task: frame.options) | changed
+            chosen=lambda frame, task: frame.chosen, read=read) | changed
         gate = lambda: NS(accept=lambda frame, *_, **__: frame)
         with patch.multiple(importer.ui, **screens), patch.multiple(
                 importer, FrameGate=gate, check_key_runtime=lambda task: None, monotonic=lambda: game.now,
@@ -476,7 +506,7 @@ class FlowTests(unittest.TestCase):
                 told, error = importer.GachaRun(task, native, NS(assert_valid=lambda: None), order).run(), None
             except (RuntimeError, GachaError) as stopped:
                 told, error = None, stopped
-        self.info = info
+        self.told, self.info = told, info
         self.assertNotIn(UID, repr(info)+str(error))
         if told:
             self.assertEqual(known_cause(told).kind, Kind.FINISHED)
@@ -507,6 +537,59 @@ class FlowTests(unittest.TestCase):
                 self.assertEqual([said for said in seen if said[1] == 1], [(pool, 1, min(5, len(self.ROWS[pool.id]))) for pool in POOLS])
                 self.assertEqual({name for at, name in game.clicks if at == importer.STAGE}, {'gacha_records'})
                 self.assertLess(game.now-100, 70)
+
+    def test_a_pool_missing_from_the_list_is_skipped_and_old_rows_stay(self):
+        """下拉框里没有「首演剧目」时跳过它，其余四个照常读完；以前读过的记录还在。"""
+        self.run_with(Game(self.ROWS))
+        kept = [pull for pull in self.stored() if pull['pool'] == '4001']
+        self.assertTrue(kept)
+        gap = dict(page=2, why='没有翻过去', least=1, most=5, cut=True)
+        self.store.keep(UID, '4001', kept[:3], gap)
+        partial = self.store.partial(UID)['4001']
+        rows = {**self.ROWS, '2001': singles(2, 90)+self.ROWS['2001']}
+        game = Game(rows)
+        game.absent = ('4001',)
+        result, error = self.run_with(game)
+        self.assertIsNone(error)
+        self.assertIn('没有这个卡池，已跳过', result.skipped)
+        self.assertIn('首演剧目', result.skipped)
+        self.assertIn('没有这个卡池，已跳过', self.told)
+        self.assertEqual([pull for pull in self.stored() if pull['pool'] == '4001'], kept)
+        self.assertEqual(self.store.partial(UID)['4001']['pulls'], partial['pulls'])
+        self.assertEqual(self.store.partial(UID)['4001']['gap'], partial['gap'])
+        self.assertNotIn('4001', result.read)
+        self.assertNotIn('4001', result.added)
+        self.assertEqual(result.added.get('2001'), 2)
+        self.assertEqual(set(result.read), {'2001', '3001', '1001', '1002'})
+        game = Game(self.ROWS)
+        game.absent = ('3001',)  # 少的不一定是新手池
+        self.store.delete(UID)
+        result, error = self.run_with(game)
+        self.assertIsNone(error)
+        self.assertIn('限时独白', result.skipped)
+        self.assertIn('没有这个卡池，已跳过', result.skipped)
+        self.assertEqual(set(result.read), {'2001', '1001', '1002', '4001'})
+
+    def test_missing_last_row_is_never_clicked(self):
+        game = Game(self.ROWS)
+        game.absent = ('1002',)
+        # 假游戏只接受实际存在的坐标，点到推算出来的空行会直接报错。
+        result, error = self.run_with(game)
+        self.assertIsNone(error)
+        self.assertIn('固定独白', result.skipped)
+        self.assertEqual(set(result.read), {'2001', '3001', '1001', '4001'})
+
+    def test_a_closed_or_unread_list_still_stops_with_the_old_words(self):
+        """列表没打开，或者打开了却一个卡池名都没读到：照旧停下，还是原来的那句。"""
+        for name, shut, blank in (('没打开', True, False), ('一个都没读到', False, True)):
+            with self.subTest(name):
+                self.store.delete(UID)
+                game = Game(self.ROWS)
+                game.shut, game.blank = shut, blank
+                result, error = self.run_with(game)
+                self.assertEqual(str(error), '没有打开卡池列表')
+                self.assertNotIn('没有这个卡池，已跳过', str(error))
+                self.assertEqual(result.skipped, '')
 
     def test_the_second_import_only_looks_at_the_new_part(self):
         self.run_with(Game(self.ROWS))

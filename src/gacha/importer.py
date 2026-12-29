@@ -1,5 +1,6 @@
 """一键导入：打开游戏里的「破幕记录」，逐个卡池、逐页认字，读完一个存一个，最后回到大世界。
 没能读到头的卡池，读到的也留下，写明停在哪一页、还差几条；下次再从头读。
+下拉框里没有的卡池跳过，以前读过的记录留着。
 
 破幕页上有花货币的按钮。那里只点「破幕记录」图标，页名、按钮和图标连着两张画面都认出来才点；
 其余点击都在记录页里：下拉框、下拉框里的卡池、右翻页。"""
@@ -33,6 +34,11 @@ class Result:
     read: dict = field(default_factory=dict)   # 卡池 id → 这次读了几条
     added: dict = field(default_factory=dict)  # 卡池 id → 其中几条是新的
     problem: tuple = ()                        # (出了什么事, 该怎么做)；空的就是全部读完
+    skipped: str = ''                          # 下拉框里没有的卡池；空的就是五个都在
+
+
+class _Absent(Exception):
+    """下拉框已经打开，里面没有要选的这一项。"""
 
 
 class Order:
@@ -75,7 +81,7 @@ class GachaRun:
 
     def run(self):
         """逐个卡池读完并存好，返回一句话。有卡池没读全就先读其余的，最后说明是哪一个、停在哪；读到的都已经留下。"""
-        task, store, result, missed, part = self.task, self.order.store, self.order.result, [], False
+        task, store, result, missed, part, skipped = self.task, self.order.store, self.order.result, [], False, []
         read_uid = lambda frame: ui.uid(frame, task)
         try:
             self.say('打开破幕记录')
@@ -85,7 +91,12 @@ class GachaRun:
             pulls, before = store.load(uid)[0], store.partial(uid)  # 存着的文件坏了就在这里停，不覆盖它
             for pool in POOLS:
                 old = before.get(pool.id)
-                reading, refused = self.read_pool(pool, [pull for pull in pulls if pull['pool'] == pool.id], old)
+                try:
+                    reading, refused = self.read_pool(pool, [pull for pull in pulls if pull['pool'] == pool.id], old)
+                except _Absent:
+                    skipped.append(pool)  # 不写入，这一池以前的记录原样留着
+                    self.say(f'{pool.name}没有这个卡池，已跳过')
+                    continue
                 fresh, gap = reading.pulls(), reading.gap
                 if self.wait(read_uid, 10, no_uid) != uid:
                     raise RuntimeError('破幕记录里的 UID 前后不一致')
@@ -110,20 +121,26 @@ class GachaRun:
                     continue
                 result.read[pool.id] = len(reading.rows)
             if any(result.read.values()):
-                store.add(uid, ())  # 每个卡池都看过了，才更新上次导入的时间
+                store.add(uid, ())  # 能看的都看过了，才更新上次导入的时间。这一笔是空的，不改已有记录
         except (RuntimeError, GachaError):
             if INTERRUPTIONS.hard_stop is None:
                 self.retreat()
             raise
         self.leave()
+        names = '、'.join(f'「{pool.name}」（{ui.POOLS[pool.id]}）' for pool in skipped)
+        note = f'{names}没有这个卡池，已跳过' if skipped else ''
+        result.skipped = note
+        tail = f'。{note}' if note else ''
         if part:
-            raise RuntimeError('有卡池没有读全：'+'；'.join(missed))
+            raise RuntimeError('有卡池没有读全：'+'；'.join(missed)+tail)
         if missed:
-            raise RuntimeError('有卡池没有读出来：'+'；'.join(missed))
+            raise RuntimeError('有卡池没有读出来：'+'；'.join(missed)+tail)
         if not any(result.read.values()):
             raise GachaError('empty')
         added = sum(result.added.values())
-        return f'抽卡记录导入完成，新增 {added} 条'
+        if not skipped:
+            return f'抽卡记录导入完成，新增 {added} 条'
+        return f'抽卡记录导入完成，新增 {added} 条。{names}没有这个卡池，已跳过'
 
     # ---- 读一个卡池 ----
     def read_pool(self, pool, saved, old):
@@ -166,7 +183,14 @@ class GachaRun:
             for _ in range(COOL*2):
                 self.fresh()
                 self.task.sleep(.5)
-        self.settle(self.pick(next(other for other in ui.POOLS.values() if other != name)))
+        for other in ui.POOLS.values():
+            if other == name:
+                continue
+            try:
+                self.settle(self.pick(other))
+                return
+            except _Absent:
+                continue
 
     def first(self, name):
         """这个卡池的第一页。一条都没有的，隔一秒再看还是这样、页码也对得上，才当它是空的。"""
@@ -181,18 +205,25 @@ class GachaRun:
         return page
 
     def pick(self, name):
-        """在下拉框里选卡池，返回换之前的表格。已经选着的再选一次游戏没有反应，所以不用动，返回 None。"""
+        """在下拉框里选卡池，返回换之前的表格。已经选着的再选一次游戏没有反应，所以不用动，返回 None。
+        列表开了、里面却没有这一项，抛出 _Absent。一个名字都没读到，仍是「没有打开卡池列表」。"""
         task = self.task
-        option = lambda frame: ui.options(frame, task).get(name)
+        listed = lambda frame: ui.options(frame, task)
         chosen = lambda frame: now if (now := ui.chosen(frame, task)) in ui.POOLS.values() else None
         now = self.wait(chosen, 5, '破幕记录里没有认出正在看的卡池')
         if now == name:
             return None
         old = ui.table(self.fresh()).copy()
-        closed = lambda frame: chosen(frame) == now and not option(frame)
-        point = self.act(lambda: self.click('field', ui.FIELD), closed, option, '没有打开卡池列表')
-        self.act(lambda: self.click('pool', point), option,
-                 lambda frame: chosen(frame) == name and not option(frame), '没有换到要读的卡池')
+        shut = lambda frame: chosen(frame) == now and not listed(frame)
+        # 跳过上一池时列表还开着，直接用它，避免先关再开。
+        found = self.wait(listed, 0)
+        if not found:
+            found = self.act(lambda: self.click('field', ui.FIELD), shut, listed, '没有打开卡池列表')
+        point = found.get(name)
+        if point is None:
+            raise _Absent()
+        self.act(lambda: self.click('pool', point), lambda frame: listed(frame).get(name) == point,
+                 lambda frame: chosen(frame) == name and not listed(frame), '没有换到要读的卡池')
         return old
 
     def turn(self, page):

@@ -267,6 +267,8 @@ HELD_ADVICE = '请松开提示中的键。如果没按住，逐个按一下再�
 # 共享预算（#374）已确认不够的原文，见 ResourceBudget.exhausted。
 SHARED_END = r'(?:共享额度剩余 \d+，不足 \d+|余额 \d+ 扣除 \d+ 后低于预留 \d+)'
 HOTEL_SHORT = r'(?:精力 \d+ 不够.{1,8}的 \d+|' + SHARED_END + ')'
+# 一键导入跳过了下拉框里没有的卡池。接在成功或「没读全」的原句后面，原句本身仍能对上。
+_POOL_SKIP = r'(?:。[^。；]+没有这个卡池，已跳过)?'
 KNOWN = tuple((re.compile(pattern, re.S), kind, reason, action) for pattern, kind, reason, action in (
     (r'[\u4e00-\u9fff]{1,20}有一笔没核清', Kind.NOT_RUN, None, PENDING_ACTION),
     (r'(?:(?:开始前|做完后)没有回到大世界：)?' + UNCLAIMED, Kind.STOPPED, None, PENDING_ACTION),
@@ -620,15 +622,15 @@ KNOWN = tuple((re.compile(pattern, re.S), kind, reason, action) for pattern, kin
      r'|没有录到可走的路段，未保存路线', _U, None, RETURN_HOME),
     # 抽卡总结
     *((re.escape(what), _S, None, todo) for what, todo in GACHA_PROBLEMS.values()),
-    (r'抽卡记录导入完成，新增 \d+ 条', Kind.FINISHED, None, ''),
+    (r'抽卡记录导入完成，新增 \d+ 条' + _POOL_SKIP, Kind.FINISHED, None, ''),
     (r'没有认出大世界、主菜单或破幕页，没有读抽卡记录', _U, '没有认出大世界、主菜单或破幕页', IMPORT_AGAIN),
     (r'主菜单里没找到「破幕」|破幕页上没找到「破幕记录」图标|破幕记录里没有(?:读出 UID|认出正在看的卡池)', _U, None, IMPORT_AGAIN),
     (r'没有打开(?:破幕页|破幕记录|卡池列表)|没有退回破幕页|主菜单没有翻回第一页|没有换到要读的卡池|导入后没有回到大世界', _O, None, IMPORT_AGAIN),
     (r'破幕记录中途关掉了', _S, None, IMPORT_AGAIN),
     (r'游戏一直提示「网络繁忙」：.+', _S, None, '过几分钟再点「一键导入」'),
-    (r'有卡池没有读出来：(?:「.{1,8}」（.{1,8}）第 1 页(?:没有显示出来)；?)+', Kind.PARTIAL, None,
+    (r'有卡池没有读出来：(?:「.{1,8}」（.{1,8}）第 1 页(?:没有显示出来)；?)+' + _POOL_SKIP, Kind.PARTIAL, None,
      '还没抽过的卡池不用管；抽过的，再点一次「一键导入」'),
-    (r'有卡池没有读(?:出来|全)：(?:「[^；]+）第 \d+ 页(?:的[^，；]+没有认清|有一次十连只看到 \d+ 条|有 \d+ 条在同一秒)[^；]*；?)+',
+    (r'有卡池没有读(?:出来|全)：(?:「[^；]+）第 \d+ 页(?:的[^，；]+没有认清|有一次十连只看到 \d+ 条|有 \d+ 条在同一秒)[^；]*；?)+' + _POOL_SKIP,
      Kind.PARTIAL, None, IMPORT_SAME),
     (r'有卡池没有读(?:出来|全)：.+', Kind.PARTIAL, None, IMPORT_LATER),
     (r'破幕记录里的 UID 前后不一致', _C, None, IMPORT_AGAIN),

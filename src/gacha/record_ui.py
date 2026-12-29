@@ -67,11 +67,18 @@ def chosen(frame, task):
 
 
 def options(frame, task):
-    """下拉框展开后的卡池：{名字: 位置}。最后的「固定独白」只露出上半截，小窗口里认不出，按前两个的间隔往下数一个。"""
-    found = dict(read(frame, task, OPTION_AREA))
-    if '首演剧目' in found and '固定剧目' in found:
-        x, y = found['固定剧目']
-        found['固定独白'] = x, round(y+.8*(y-found['首演剧目'][1]))
+    """只点读到且位置唯一的卡池。末行可能只露出上半截，放大再认，不按行距补位置。"""
+    found = {}
+    for name, point in read(frame, task, OPTION_AREA):
+        if name not in POOLS.values():
+            continue
+        if name in found or point in found.values():
+            return {}
+        found[name] = point
+    if '固定剧目' in found and '固定独白' not in found:
+        points = [point for name, point in read(frame, task, OPTION_AREA, scale=2) if name == '固定独白']
+        if len(points) == 1 and points[0][1] > max(y for x, y in found.values()):
+            found['固定独白'] = points[0]
     return found
 
 
