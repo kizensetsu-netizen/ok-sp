@@ -252,6 +252,93 @@ class DeskTests(unittest.TestCase):
         self.assertEqual(mail.on.x, 0)
         self.assertIn('已选 5', d.tabs.options)
 
+    def test_idle_settings_clear_daily_buttons_in_window_buffer(self):
+        from PySide6.QtCore import QEvent, QPoint, QRect, QRectF
+        from PySide6.QtWidgets import QStackedWidget
+        from ok.ui.qt.common.config import cfg
+        from ok.ui.qt.kit import theme
+        from ok.ui.qt.kit.feedback import show_toast, toast_host
+        from src.look import glass, style
+        from src.tasks.ActivityTask import CoffeeIdleTask
+
+        self.enterContext(patch.object(cfg, 'save'))
+        self.enterContext(patch.object(cfg, 'theme_mode', cfg.theme_mode))
+        self.enterContext(patch.dict(glass.state, saved=None))
+        self.addCleanup(theme.set_theme, theme.mode)
+        d, win = self.desk, self.win
+        win.stack = QStackedWidget(win)
+        win.stack.hide()
+        toast_host(win).top_margin = 56
+        self.pick(self.hotel)
+        clock.settle()
+        idle = CoffeeIdleTask(executor=self.daily.executor, app=None)
+        idle.load_config()
+        idle._enabled = False
+        self.daily.executor.onetime_tasks.append(idle)
+        d.rebuild()
+        self.pick(self.daily)
+        clock.settle()
+        tile = next(t for t in d.board.tiles if t.task is idle)
+        buttons = d.resume_preview, d.presets, d.schedule, d.reset
+
+        def pixels():
+            self.app.processEvents()
+            # QWidget.grab 会重画，读不到窗口里上一次留下的像素。
+            frame = win.screen().grabWindow(win.winId()).toImage()
+            scale = win.devicePixelRatioF()
+            area = QRectF(strip.topLeft() * scale, strip.size() * scale).toAlignedRect()
+            if not frame.rect().contains(area):
+                # 离屏窗口在高分屏上可能只返回左上角，改读屏幕中的窗口范围。
+                pos = win.mapToGlobal(QPoint())
+                frame = win.screen().grabWindow(0, pos.x(), pos.y(), win.width(), win.height()).toImage()
+            self.assertTrue(frame.rect().contains(area))
+            return frame.copy(area)
+
+        for name, color, dark in glass.SETS:
+            style.choose(color, dark)
+            for size in (1200, 800), (900, 560):
+                with self.subTest(name=name, size=size):
+                    win.resize(*size)
+                    self.page.setGeometry(win.rect().adjusted(100, 60, 0, 0))
+                    self.app.processEvents()
+                    clock.settle()
+                    strip = QRect(d.right.mapTo(win, QPoint()), d.right.size())
+                    strip.setHeight(132)
+                    strip.adjust(0, 0, -14, 0)  # 不比较窗口右边缘的淡出带
+                    original = pixels()
+                    positions = [b.geometry() for b in buttons]
+                    self.assertTrue(all(b.isVisible() for b in buttons))
+                    d.board.open(tile)
+                    clock.settle()
+                    self.app.processEvents()
+                    # 收起提示条时会拍下标题栏。此时点「全部设置」，旧图不能盖住新标题。
+                    toast = show_toast(win, '操作完成', title='提示', duration=0)
+                    clock.settle()
+                    toast.close()
+                    self.app.sendPostedEvents(None, QEvent.DeferredDelete)
+                    overlay = toast_host(win).twin
+                    self.assertTrue(overlay.moving)
+                    more = d.sheet.all
+                    self.click(more, more.rect().center())
+                    clock.step(.12)
+                    self.assertTrue(d.stage.isVisible())
+                    for moving in (True, False):
+                        if not moving:
+                            clock.settle()
+                        actual = pixels()
+                        self.assertTrue(all(b.isHidden() for b in buttons))
+                        self.assertTrue(d.back.isVisible())
+                        self.assertNotEqual(original, actual)
+                        if moving:
+                            overlay.live()  # 同一帧只去掉提示条的背景，保留提示文字
+                        win.update(strip)
+                        self.assertEqual(actual, pixels(), f'展开中={moving}')
+                    d.back.click()
+                    clock.settle()
+                    self.assertTrue(all(b.isVisible() for b in buttons))
+                    self.assertEqual(positions, [b.geometry() for b in buttons])
+                    self.assertEqual(original, pixels())
+
     def test_list_editors_keep_names_and_modify_button_on_one_line(self):
         from src.daily_flow.modules import gift_plan as gift
         from src.daily_flow.modules import training_queue as queue
