@@ -620,10 +620,10 @@ KNOWN = tuple((re.compile(pattern, re.S), kind, reason, action) for pattern, kin
      r'|没有录到可走的路段，未保存路线', _U, None, RETURN_HOME),
     # 抽卡总结
     *((re.escape(what), _S, None, todo) for what, todo in GACHA_PROBLEMS.values()),
-    (r'抽卡记录导入完成，新增 \d+ 条', Kind.FINISHED, None, ''),
+    (r'抽卡记录导入完成，新增 \d+ 条(?:，列表里没有(?:(?:「.{4}」)+|\d+)，已跳过)?', Kind.FINISHED, None, ''),
     (r'没有认出大世界、主菜单或破幕页，没有读抽卡记录', _U, '没有认出大世界、主菜单或破幕页', IMPORT_AGAIN),
     (r'主菜单里没找到「破幕」|破幕页上没找到「破幕记录」图标|破幕记录里没有(?:读出 UID|认出正在看的卡池)', _U, None, IMPORT_AGAIN),
-    (r'没有打开(?:破幕页|破幕记录|卡池列表)|没有退回破幕页|主菜单没有翻回第一页|没有换到要读的卡池|导入后没有回到大世界', _O, None, IMPORT_AGAIN),
+    (r'没有打开(?:破幕页|破幕记录|卡池列表)|没有关上卡池列表|没有退回破幕页|主菜单没有翻回第一页|没有换到要读的卡池|导入后没有回到大世界', _O, None, IMPORT_AGAIN),
     (r'破幕记录中途关掉了', _S, None, IMPORT_AGAIN),
     (r'游戏一直提示「网络繁忙」：.+', _S, None, '过几分钟再点「一键导入」'),
     (r'有卡池没有读出来：(?:「.{1,8}」（.{1,8}）第 1 页(?:没有显示出来)；?)+', Kind.PARTIAL, None,

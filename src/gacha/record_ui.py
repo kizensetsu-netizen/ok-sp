@@ -20,7 +20,7 @@ MENU_FIRST = (241, 517)                     # 主菜单第二页左边的箭头�
 ENTRY_AREA = (1290, 455, 1425, 508)         # 主菜单第一页的「破幕」
 STAGE_AREA, PULL_AREA = (102, 40, 240, 92), (1190, 960, 1870, 1020)     # 破幕页的页名，左边避开花饰的尖角；两个破幕按钮，只认不点
 BOX_AREA, FIELD_AREA = (860, 255, 1040, 312), (535, 360, 760, 400)      # 记录页的标题；正在看的卡池
-OPTION_AREA = (535, 418, 760, 672)          # 下拉框展开后的五个卡池，最后一个只露出上半截
+OPTION_AREA, ROW = (535, 418, 760, 672), 442     # 下拉框展开后的五个卡池，最后一个只露出上半截；第一个的中线，往下每隔 52 一个
 HEAD_AREA, BUSY_AREA = (1250, 460, 1430, 497), (845, 455, 1075, 512)    # 表头「破幕时间」；「网络繁忙」的提示
 ICON = Feature('sp_auto_gacha_record', (200/1920, 950/1080, 800/1920, 1025/1080))
 # 表格
@@ -67,12 +67,20 @@ def chosen(frame, task):
 
 
 def options(frame, task):
-    """下拉框展开后的卡池：{名字: 位置}。最后的「固定独白」只露出上半截，小窗口里认不出，按前两个的间隔往下数一个。"""
-    found = dict(read(frame, task, OPTION_AREA))
+    """下拉框展开后的卡池：{名字: 位置}，没展开是空的。最后的「固定独白」只露出上半截，小窗口里认不出，按前两个的间隔往下数一个。"""
+    found = {name: point for name, point in read(frame, task, OPTION_AREA) if name in POOLS.values()}
     if '首演剧目' in found and '固定剧目' in found:
         x, y = found['固定剧目']
         found['固定独白'] = x, round(y+.8*(y-found['首演剧目'][1]))
     return found
+
+
+def lacks(frame, task, name):
+    """下拉框展开着，从第一行到「固定独白」一行不缺，却没有这个卡池。中间空着一行的是字没认出来，不算。"""
+    found = options(frame, task)
+    rows = sorted(y for _, y in found.values())
+    return (name not in found and '固定独白' in found and rows[0] < ROW+20
+            and all(below-above < 70 for above, below in zip(rows, rows[1:])))
 
 
 def busy(frame, task):

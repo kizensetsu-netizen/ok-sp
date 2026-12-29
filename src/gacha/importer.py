@@ -1,5 +1,6 @@
 """一键导入：打开游戏里的「破幕记录」，逐个卡池、逐页认字，读完一个存一个，最后回到大世界。
 没能读到头的卡池，读到的也留下，写明停在哪一页、还差几条；下次再从头读。
+下拉框里没有的卡池（例如抽完的新手池）跳过，以前读过的留着。
 
 破幕页上有花货币的按钮。那里只点「破幕记录」图标，页名、按钮和图标连着两张画面都认出来才点；
 其余点击都在记录页里：下拉框、下拉框里的卡池、右翻页。"""
@@ -33,6 +34,10 @@ class Result:
     read: dict = field(default_factory=dict)   # 卡池 id → 这次读了几条
     added: dict = field(default_factory=dict)  # 卡池 id → 其中几条是新的
     problem: tuple = ()                        # (出了什么事, 该怎么做)；空的就是全部读完
+
+
+class _Absent(Exception):
+    """下拉框里没有这个卡池。"""
 
 
 class Order:
@@ -75,7 +80,7 @@ class GachaRun:
 
     def run(self):
         """逐个卡池读完并存好，返回一句话。有卡池没读全就先读其余的，最后说明是哪一个、停在哪；读到的都已经留下。"""
-        task, store, result, missed, part = self.task, self.order.store, self.order.result, [], False
+        task, store, result, missed, part, absent = self.task, self.order.store, self.order.result, [], False, ''
         read_uid = lambda frame: ui.uid(frame, task)
         try:
             self.say('打开破幕记录')
@@ -85,7 +90,11 @@ class GachaRun:
             pulls, before = store.load(uid)[0], store.partial(uid)  # 存着的文件坏了就在这里停，不覆盖它
             for pool in POOLS:
                 old = before.get(pool.id)
-                reading, refused = self.read_pool(pool, [pull for pull in pulls if pull['pool'] == pool.id], old)
+                try:
+                    reading, refused = self.read_pool(pool, [pull for pull in pulls if pull['pool'] == pool.id], old)
+                except _Absent:
+                    absent += f'「{ui.POOLS[pool.id]}」'
+                    continue
                 fresh, gap = reading.pulls(), reading.gap
                 if self.wait(read_uid, 10, no_uid) != uid:
                     raise RuntimeError('破幕记录里的 UID 前后不一致')
@@ -123,6 +132,8 @@ class GachaRun:
         if not any(result.read.values()):
             raise GachaError('empty')
         added = sum(result.added.values())
+        if absent:
+            return f'抽卡记录导入完成，新增 {added} 条，列表里没有{absent}，已跳过'
         return f'抽卡记录导入完成，新增 {added} 条'
 
     # ---- 读一个卡池 ----
@@ -184,13 +195,18 @@ class GachaRun:
         """在下拉框里选卡池，返回换之前的表格。已经选着的再选一次游戏没有反应，所以不用动，返回 None。"""
         task = self.task
         option = lambda frame: ui.options(frame, task).get(name)
+        lacks = lambda frame: ui.lacks(frame, task, name)
         chosen = lambda frame: now if (now := ui.chosen(frame, task)) in ui.POOLS.values() else None
         now = self.wait(chosen, 5, '破幕记录里没有认出正在看的卡池')
         if now == name:
             return None
         old = ui.table(self.fresh()).copy()
-        closed = lambda frame: chosen(frame) == now and not option(frame)
-        point = self.act(lambda: self.click('field', ui.FIELD), closed, option, '没有打开卡池列表')
+        closed = lambda frame: chosen(frame) == now and not ui.options(frame, task)
+        field = lambda: self.click('field', ui.FIELD)
+        point = self.act(field, closed, lambda frame: option(frame) or lacks(frame), '没有打开卡池列表')
+        if point is True:
+            self.act(field, lacks, closed, '没有关上卡池列表')   # 再点一次就收起来
+            raise _Absent
         self.act(lambda: self.click('pool', point), option,
                  lambda frame: chosen(frame) == name and not option(frame), '没有换到要读的卡池')
         return old
