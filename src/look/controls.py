@@ -14,6 +14,7 @@ from PySide6.QtWidgets import QAbstractButton, QApplication, QLineEdit, QSizePol
 import shiboken6
 
 from ok.ui.qt.kit import theme
+from ok.ui.qt.kit.labels import Label
 from src.look import glass
 from src.look.icons import icon
 from src.look.motion import LEAD, LIGHT, OUT, PAGE, POP, TRAIL, Spring, animations, clock, cut, mix
@@ -1394,6 +1395,27 @@ def number(key, value, spec, default):
     return low, high, step, say
 
 
+class ListSummary(Label):
+    """保留完整名单，窗口变宽或重新选人时从原文计算省略位置。"""
+
+    def __init__(self, text):
+        super().__init__(text, 'secondary')
+        self.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        self.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+
+    def setText(self, text):
+        self.full = text
+        self.setToolTip(text)
+        self._fit()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._fit()
+
+    def _fit(self):
+        super().setText(self.fontMetrics().elidedText(self.full, Qt.ElideRight, self.contentsRect().width()))
+
+
 class Field(QWidget):
     """一项设置：左边名字，右边控件。背后的玻璃由放它的那一层画，这里只画字和图标。"""
     changed = Signal(str)
@@ -1458,13 +1480,20 @@ class Field(QWidget):
             control = Stepper(value if isinstance(value, (int, float)) else default, low, top, step, say, height=high)
             control.changed.connect(self._write)
             return control
-        from ok.ui.qt.tasks.config_editors import config_editor
+        from ok.ui.qt.tasks.config_editors import ListEditor, config_editor
         self.editor = editor = config_editor(task.config_type, task.config_description, config, key, value, task)
         editor.setParent(self)
         editor.hide()
         editor.value_changed.connect(lambda _: self.changed.emit(self.key))
         control = editor.control
         editor._control_box.removeWidget(control)
+        if isinstance(editor, ListEditor):
+            old = editor.list_label
+            editor.list_label = ListSummary(old.text())
+            control.layout().replaceWidget(old, editor.list_label)
+            old.hide()
+            old.deleteLater()
+            editor.modify_button.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
         return control
 
     def _write(self, value):
@@ -1531,6 +1560,9 @@ class Field(QWidget):
     def _editor_width(self, width):
         """框架自带的那几种：输入框给够宽，其余按内容，别把左边的字挤没了。"""
         most = min(360, width * .52) if self.kind == 'card' else min(180, width * .60)
+        if isinstance(getattr(self.editor, 'list_label', None), ListSummary):
+            self.control.setFixedWidth(round(most))
+            return
         typed = isinstance(self.control, QLineEdit) or self.control.findChild(QLineEdit) is not None
         self.control.setFixedWidth(round(min(most, 260 if typed else max(90, self.control.sizeHint().width()))))
 

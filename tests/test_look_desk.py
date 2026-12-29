@@ -252,6 +252,49 @@ class DeskTests(unittest.TestCase):
         self.assertEqual(mail.on.x, 0)
         self.assertIn('已选 5', d.tabs.options)
 
+    def test_list_editors_keep_names_and_modify_button_on_one_line(self):
+        from src.daily_flow.modules import gift_plan as gift
+        from src.daily_flow.modules import training_queue as queue
+        from src.look.controls import Field
+
+        board = self.desk.board
+        tile = next(t for t in board.tiles if t.key == gift.ENABLED)
+        tile.task.config[gift.ENABLED] = True
+        board.open(tile)
+        clock.settle()
+        self.desk.unfold(self.desk.sheet)
+        clock.settle()
+        fields = {f.key: f for f in self.desk.cards.body.fields}
+        names = ['阿斯特丽德', '馨西亚二世', '咯噔队长', '汀思黎']
+        for key in (gift.ONLY, gift.SKIP):
+            field = fields[key]
+            editor = field.editor
+            editor.options_available = names
+            for count in (1, 4):
+                editor._list_modified(names[:count])
+                for size in ((1200, 800), (900, 560), (1600, 1000)):
+                    with self.subTest(key=key, count=count, size=size):
+                        self.win.resize(*size)
+                        self.page.setGeometry(self.win.rect().adjusted(100, 60, 0, 0))
+                        self.app.processEvents()
+                        clock.settle()
+                        label, button = editor.list_label, editor.modify_button
+                        self.assertGreaterEqual(label.width(), label.fontMetrics().horizontalAdvance(names[0]))
+                        self.assertGreaterEqual(button.width(), button.sizeHint().width())
+                        self.assertEqual(button.mapTo(field, button.rect().topRight()).x(),
+                                         fields[gift.ANY].control.geometry().right())
+                        self.assertFalse(label.wordWrap())
+                        self.assertTrue(label.text().startswith(names[0]))
+                        self.assertTrue(label.text().endswith((names[count - 1], '…')))
+        row = Field(self.training, queue.QUEUE, parent=self.win)
+        row.resize(440, 76)
+        row.show()
+        item = next(iter(queue.OPTIONS))
+        row.editor._list_modified([item] * 4)
+        self.app.processEvents()
+        self.assertTrue(row.editor.list_label.text().endswith('…'))
+        self.assertEqual(self.training.config[queue.QUEUE], [item] * 4)
+
     def test_daily_hotel_lead_is_the_same_setting(self):
         board = self.desk.board
         tile = next(t for t in board.tiles if t.key == '希尔伯特旅馆')
