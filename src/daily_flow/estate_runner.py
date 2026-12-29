@@ -114,6 +114,9 @@ def run_estate_cycle(task: Any, flow: Any, driver: Any, next_image: Callable[[],
                             # 复读帧被拒会中止本轮，tick 不再运行；先记下它的分类再判断。
                             checked(current, monotonic())
                         if monotonic() > flow.deadline:
+                            # 补按还没发出去就过了这一步的时限：不发送，交给本步自己停下，不另报一次超时。
+                            if action == ESC and getattr(flow, 'extra', False):
+                                raise PageMoved('补按前已过这一步时限，本次未发送。')
                             raise RuntimeError('点击前复读超时（超过本步时限），本次未发送。')
                         if action == ESC:
                             if current.page != view.page:
@@ -156,8 +159,9 @@ def run_estate_cycle(task: Any, flow: Any, driver: Any, next_image: Callable[[],
                     gateway.dispatch(plan, lease, driver=driver, observe_fresh=observe_fresh,
                                      target_ok=target_ok, driver_managed_pending=True)
                 except PageMoved:
-                    if not getattr(flow, 'again', 0):
+                    if not getattr(flow, 'extra', False):
                         raise
+                    flow.extra = False  # 这一下没发出去，不占补按次数
                     continue  # 补按前画面自己动了：上一次 Esc 刚生效，不用再按，接着看到了哪一页
                 # 驱动已发送：入页计时从这里开始，发送前复读和前台核对不占用等待时间（#90）。
                 dispatched = getattr(flow, 'dispatched', None)
