@@ -1772,6 +1772,15 @@ class Desk(QWidget):
             for field in self.cards.body.fields:
                 field.refresh()
 
+    def release_header(self):
+        """同页切换不会触发换页通知，正在收起的提示条不能继续垫着旧标题栏。"""
+        win = self.window()
+        head = QRect(self.right.mapTo(win, QPoint()), self.right.size())
+        head.setHeight(138)
+        for twin in win.findChildren(Twin, options=Qt.FindDirectChildrenOnly):
+            if twin.moving and twin.back is not None and twin.geometry().intersects(head):
+                twin.live()
+
     def unfold(self, sheet):
         """「全部设置」：小窗里的每一行各自展开，变成那一页上的一张卡，标题从小窗里长大。"""
         tile, corner = sheet.tile, self.right.mapTo(self.window(), QPointF(0, 0))
@@ -1779,6 +1788,7 @@ class Desk(QWidget):
         rows = {f.key: QRectF(f.mapTo(self.window(), QPointF(0, 0)) - corner, f.size()) for f in sheet.fields}
         board = self.board
         sheet.close_now()
+        self.release_header()
         self.came = tile
         self.schedule.hide()
         self.presets.hide()
@@ -1869,6 +1879,7 @@ class Desk(QWidget):
         if not tile or not self.board:
             return
         self.close_sheet(True)
+        self.release_header()
         d, top = self.devicePixelRatioF(), QPointF(cards.x(), cards.y() - cards.verticalScrollBar().value())
         live = seen(self.right)
         parts = [(QRectF(f.geometry()).translated(top), picture(f), cut(f.lit.x)) for f in cards.body.fields] if live else []
