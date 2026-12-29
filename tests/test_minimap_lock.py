@@ -76,7 +76,7 @@ class PictureTests(unittest.TestCase):
 
 
 class EntryTests(unittest.TestCase):
-    def test_only_bounty_street_and_gather_use_the_check(self):
+    def test_only_street_tasks_use_the_check(self):
         from tests.test_import_cycles import runtime_imports
 
         root = Path(__file__).resolve().parents[1]
@@ -87,7 +87,7 @@ class EntryTests(unittest.TestCase):
                 if any(name == lock.__name__ or name.startswith(lock.__name__+'.')
                        for _, name in runtime_imports(tree, package)):
                     callers.add(path.stem)
-        self.assertEqual(callers, {'BountyTask', 'StreetHuntTask', 'GatherTask'})
+        self.assertEqual(callers, {'BountyTask', 'StreetHuntTask', 'GatherTask', 'HerdTask'})
 
 
 class SettingsTests(unittest.TestCase):

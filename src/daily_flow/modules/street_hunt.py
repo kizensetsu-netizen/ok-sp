@@ -49,6 +49,7 @@ DOUBT = 1.                  # 小尖角一伸一缩，压在红叶上更难认�
 TRIES = 3                   # 一次没对上人，最多重新靠近、观察几次
 CLOSER = 1.2                # 人在走，不一定追得到身边：离得近了再追这么多秒，也停下来看
 PACE = .45                  # 隔这么多秒才转下一下：一下约 .35 秒才转完。12-25 实机隔 .1 秒连着转，叠起来又被放大（见 turn_rate），5 度转成 60 度
+HORSE = 3.                  # 开走和跳过以后这么多秒内，留意有没有骑上马
 LOOK, RISE, BLIND = 12., .1, 1.     # 一次最多看多少秒，超过就走近再看；准星出现后多少秒镜头才停稳；准星和徽记最多多少秒认不出来
 SWAY = .15                  # 松开右键转向下一个人，多少秒以后再按
 ZOOM = .3                   # 松开右键以后，镜头多少秒才退回去；没退完就比两张画面，转角会算错
@@ -306,6 +307,18 @@ class HuntRun(BountyRun):
             ground = Ground()
         return self.walk_street(route, ground, reach, until)
 
+    def get_off(self):
+        """高处往下跳时多按一下空格会叫出马。骑着马没有「宣战」，路也不好认，下来再走。"""
+        end = monotonic()+12
+        while monotonic() < end:
+            # 刚叫出来的一两秒里按了没反应，看见还骑着就再按
+            frame = self.fresh()
+            if self.walkable(frame) and street_ui.mounted(frame, self.task):
+                self.native.activity_keys(('v',), .06, self.guard)
+            if self.wait(lambda f: self.walkable(f) and not street_ui.mounted(f, self.task), 1.5):
+                return
+        raise RuntimeError('骑着马下不来，已停下')
+
     def walk_street(self, route, ground, reach=None, until=None, observe=None, *, way=None, timeout=NEARER[0]):
         """不给巡逻范围时只走传入的路线。到达返回 True，路点超时返回 False，定位丢失返回 None。"""
         searching, fixed = until is not None, reach is None
@@ -318,12 +331,18 @@ class HuntRun(BountyRun):
         at = facing = sent = bend = None        # 自己在哪；上一张画面的朝向；上一次什么时候转的视角、转之前朝哪、转多少单位；松开 W 后要转多少单位
 
         began, walked = now, 0.             # 只累计按着 W 的时间，定位偶尔对不上时松键等，不把等待算进去
+        riding, watch_horse = False, now+HORSE  # 开始时可能就骑着马，跳过以后也可能
 
         def look(walking=False, backing=False):
             """看一张新画面，往该走的方向转一点。该松开 W 了返回 True。"""
             nonlocal last, best, end, placed, shown, result, at, facing, sent, bend, note, marker, lost, close
+            nonlocal riding, watch_horse
             frame, now = self.frame(), monotonic()
             lost = not self.walkable(frame)
+            riding = not lost and now < watch_horse and street_ui.mounted(frame, self.task)
+            if riding:
+                way.landing = None
+                return True
             if searching and not lost:
                 # 找人时巡逻标记会消失，仍要看清外圈。
                 ring = self.ring(frame)
@@ -388,7 +407,7 @@ class HuntRun(BountyRun):
                     angle = way.jump(t, at, allowed, lambda: street_ui.can_climb(frame, self.task))
                     if angle is not None:
                         self.jump(frame, angle)
-                        sent = None
+                        sent, watch_horse = None, monotonic()+HORSE
                         return False
                 if way.dodge:
                     if not allowed:
@@ -435,6 +454,12 @@ class HuntRun(BountyRun):
         marker, lost, close = None, False, False
         look()
         while result is inf:
+            if riding:
+                self.task.log_info('骑上了马，先下来')
+                self.get_off()
+                way.rest()
+                look()
+                continue
             if lost:
                 if not self.wait(lambda f: self.walkable(f) and (not searching or self.ring(f) is not None), 2):
                     if searching and self.wait(self.walkable, 0):

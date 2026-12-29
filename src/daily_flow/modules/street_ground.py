@@ -114,8 +114,8 @@ def _like(ground, picture):
     return (total(1, 1)-a*b/n)/np.sqrt(np.maximum(total(2, 0)-a*a/n, 1)*np.maximum(total(0, 2)-b*b/n, 1))
 
 
-def _alike(ground, known, picture, mask):
-    """picture 放在 ground 上每个位置有多像；两边看不清的地方都不算。"""
+def _alike(ground, known, picture, mask, least=.5):
+    """picture 放在 ground 上每个位置有多像；两边看不清的地方都不算。能比的不到 least 就不比。"""
     def total(a, b):
         return cv2.matchTemplate(a, b, cv2.TM_CCORR)
     n = np.maximum(total(known, mask), 1)
@@ -123,7 +123,7 @@ def _alike(ground, known, picture, mask):
     sa, sb = total(a, mask), total(known, b)
     spread = np.maximum(total(a*ground, mask)-sa*sa/n, 1)*np.maximum(total(known, b*picture)-sb*sb/n, 1)
     score = (total(a, b)-sa*sb/n)/np.sqrt(spread)
-    score[n < .5*mask.sum()] = -1
+    score[n < least*mask.sum()] = -1
     return score
 
 

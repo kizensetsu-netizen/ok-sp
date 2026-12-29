@@ -17,6 +17,15 @@ except ImportError:
     live = None
 
 
+def check_dismount(test, driver):
+    guard = Mock()
+    for seconds, release in ((.05, None), (.07, None), (.06, guard)):
+        with test.assertRaisesRegex(RuntimeError, '不支持的操作'):
+            driver.activity_keys(('v',), seconds, guard, release)
+        guard.assert_not_called()
+    driver.activity_keys(('v',), .06, driver.check)
+
+
 @unittest.skipUnless(importlib.util.find_spec('ok'), '需要 OK 的子会话协议')
 class ChildInputTests(unittest.TestCase):
     def setUp(self):
@@ -43,6 +52,12 @@ class ChildInputTests(unittest.TestCase):
             self.driver.activity_keys((key,), .06, self.driver.check)
         self.assertEqual([(cmd, args['key']) for cmd, args in self.client.calls if cmd != 'ok_probe'],
                          [('key_down', 'w'), ('key_up', 'w'), ('key_down', 'esc'), ('key_up', 'esc')])
+        self.assertFalse(self.client.owned)
+
+    def test_short_dismount_only(self):
+        check_dismount(self, self.driver)
+        self.assertEqual([(cmd, args['key']) for cmd, args in self.client.calls if cmd != 'ok_probe'],
+                         [('key_down', 'v'), ('key_up', 'v')])
         self.assertFalse(self.client.owned)
 
     def test_w_and_a_together_go_to_child_and_both_come_up(self):
@@ -78,6 +93,13 @@ class DesktopInputTests(unittest.TestCase):
         self.controller = self.enterContext(patch.object(live.PynputInteraction, '_key_controller'))
         self.controller.return_value = self.front, 'w'
         driver._post = self.back = Mock()
+
+    def test_short_dismount_only(self):
+        self.driver.is_background = False
+        self.controller.return_value = self.front, 'v'
+        check_dismount(self, self.driver)
+        self.controller.assert_called_once_with('v')
+        self.assertEqual(self.front.method_calls, [call.press('v'), call.release('v')])
 
     def test_only_selected_sender_even_after_lost_reply(self):
         for background in (False, True):
