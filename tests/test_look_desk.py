@@ -103,6 +103,330 @@ class DeskTests(unittest.TestCase):
         if next(job, job) is job:
             clock.drop(job)
 
+    def full_board(self):
+        from importlib import import_module
+        from src import task_registry as registry
+        from src.daily_flow import extras
+        from src.look.desk import Board
+
+        executor = self.daily.executor
+        for item in registry.TASKS.values():
+            module, name = item.entry
+            if name in extras.TASKS.values() and name != 'HotelTask':
+                task = getattr(import_module(module), name)(executor=executor, app=None)
+                task.load_config()
+                task._enabled = False
+                executor.onetime_tasks.append(task)
+        d = self.desk
+        d.board.hide()
+        d.board = Board(d, self.daily, d.right)
+        for tile in d.board.tiles:
+            if not tile.plain:
+                self.daily.config[tile.key] = True
+        d.board.resume()
+        d.board.show()
+        d.counted()
+        d.arrange()
+        clock.settle()
+        self.assertGreaterEqual(len(d.board.tiles), 17)
+        return d.board
+
+    def size_window(self, w, h):
+        self.win.resize(w, h)
+        self.page.setGeometry(self.win.rect())
+        self.app.processEvents()
+        clock.settle()
+
+    def wheel(self, board, pixels=False, settle=True, angle=-120):
+        from PySide6.QtCore import QPoint, QPointF, Qt
+        from PySide6.QtGui import QWheelEvent
+        at = QPointF(board.rect().center())
+        event = QWheelEvent(at, board.mapToGlobal(at), QPoint(0, (55 if angle > 0 else -55) if pixels else 0),
+                            QPoint(0, 0 if pixels else angle), Qt.NoButton, Qt.NoModifier,
+                            Qt.ScrollUpdate, False)
+        self.app.sendEvent(board, event)
+        if settle:
+            clock.settle()
+
+    def smooth_move(self, b, action):
+        tiles = [t for t in b.tiles if t.o.to]
+        before = [t.rect().top() for t in tiles]
+        action()
+        self.assertEqual(before, [t.rect().top() for t in tiles])
+        for _ in range(120):
+            clock.step(1 / 120)
+            after = [t.rect().top() for t in tiles]
+            self.assertLess(max(abs(a - z) for a, z in zip(before, after)), 24)
+            before = after
+        clock.settle()
+
+    def test_daily_board_shrinks_smoothly(self):
+        b = self.full_board()
+        self.size_window(900, 600)
+        self.desk.choose(0)
+        clock.settle()
+        for index in (1, 0, 1):
+            b.bar.setValue(b.bar.maximum())
+            self.smooth_move(b, lambda: self.desk.choose(index))
+            self.assertEqual(b.offset, 0)
+        b.bar.setValue(b.bar.maximum())
+        end = b.offset
+        for _ in range(b.columns()[0]):
+            last = [t for t in b.line() if b.picked(t)][-1]
+            self.smooth_move(b, lambda: b.toggle(last))
+            if b.offset < end:
+                break
+        self.assertLess(b.offset, end)
+        self.assertEqual(b.offset, b.bar.maximum())
+
+    def test_daily_board_scroll_while_sheet_closes(self):
+        b = self.full_board()
+        self.size_window(900, 600)
+        self.desk.choose(0)
+        clock.settle()
+        b.open(next(t for t in b.tiles if t.keys and not t.plain))
+        clock.settle()
+        sheet = self.desk.sheet
+        area = sheet.geometry().intersected(sheet.host.rect())
+        self.wheel(b, settle=False)
+        for frame in range(24):
+            clock.step(1 / 60)
+            image = sheet.host.grab(area).toImage()
+            black = sum(image.pixelColor(x, y).lightness() < 3
+                        for x in range(0, image.width(), 10) for y in range(0, image.height(), 10))
+            self.assertLess(black, 10, frame)
+        clock.settle()
+        self.assertGreater(b.offset, 0)
+        self.assertIsNone(self.desk.sheet)
+
+    def test_scrolling_sheet_closes_in_place(self):
+        from PySide6.QtCore import QEvent, QPointF, Qt
+        from PySide6.QtGui import QKeyEvent, QMouseEvent
+        from src.look.desk import TALL, SPACE_Y
+        b = self.full_board()
+        self.progress()
+        for size in ((900, 600), (1200, 672)):
+            for key, direction in (('城中漫游/足迹', 1), ('希尔伯特旅馆', -1)):
+                for action in ('wheel', 'touchpad', 'bar-wheel', 'track', 'drag', 'esc', 'empty',
+                               'press', 'tabs', 'progress', 'resize'):
+                    with self.subTest(size=size, key=key, action=action):
+                        self.desk.choose(0)
+                        self.size_window(*size)
+                        limit = b.bar.maximum()
+                        start = 0 if direction > 0 else limit
+                        b.bar.setValue(start)
+                        b.open(next(t for t in b.tiles if t.key == key))
+                        clock.settle()
+                        sheet = self.desk.sheet
+                        anchor = sheet.small()
+                        if action == 'esc':
+                            self.app.sendEvent(b, QKeyEvent(QEvent.KeyPress, Qt.Key_Escape, Qt.NoModifier))
+                        if action in ('empty', 'track'):
+                            widget = b if action == 'empty' else b.bar
+                            at = QPointF(4, 20 if direction < 0 else widget.height() - 20)
+                            for kind, buttons in ((QEvent.MouseButtonPress, Qt.LeftButton),
+                                                  (QEvent.MouseButtonRelease, Qt.NoButton)):
+                                self.app.sendEvent(widget, QMouseEvent(kind, at, widget.mapToGlobal(at),
+                                                                      Qt.LeftButton, buttons, Qt.NoModifier))
+                        if action in ('track', 'drag'):
+                            target = limit - start
+                            if action == 'drag':
+                                at = QPointF(4, 12 if direction > 0 else b.bar.height() - 12)
+                                end = QPointF(4, b.bar.height() - at.y())
+                                self.app.sendEvent(b.bar, QMouseEvent(QEvent.MouseButtonPress, at,
+                                    b.bar.mapToGlobal(at), Qt.LeftButton, Qt.LeftButton, Qt.NoModifier))
+                                self.assertTrue(b.bar.isSliderDown())
+                                self.app.sendEvent(b.bar, QMouseEvent(QEvent.MouseMove, end,
+                                    b.bar.mapToGlobal(end), Qt.NoButton, Qt.LeftButton, Qt.NoModifier))
+                        else:
+                            pixels = action == 'touchpad'
+                            for _ in range(2):
+                                self.wheel(b.bar if action == 'bar-wheel' else b, pixels, False, -120 * direction)
+                            target = start + direction * min(limit, 2 * (55 if pixels else TALL + SPACE_Y))
+                        self.assertFalse(sheet.on)
+                        if action == 'press':
+                            at = QPointF(2, 2)
+                            self.app.sendEvent(b, QMouseEvent(QEvent.MouseButtonPress, at, b.mapToGlobal(at),
+                                                              Qt.LeftButton, Qt.LeftButton, Qt.NoModifier))
+                            target = start
+                        if action in ('tabs', 'progress', 'resize'):
+                            if action == 'resize':
+                                self.win.resize(1200, 1000)
+                                self.page.setGeometry(self.win.rect())
+                            else:
+                                self.desk.choose(1 if action == 'tabs' else 2)
+                            self.assertFalse(b.sheets)
+                            self.assertIsNone(b.waiting)
+                            self.assertLessEqual(b.offset, b.bar.maximum())
+                            if action != 'progress':
+                                self.assertEqual(b.offset, 0)
+                            clock.settle()
+                            self.desk.choose(0)
+                            self.size_window(*size)
+                            target = 0
+                        for frame in range(30):
+                            if not sheet.ready:
+                                break
+                            self.assertEqual(b.offset, start, frame)
+                            self.assertEqual(b.bar.value(), start, frame)
+                            self.assertEqual(sheet.small(), anchor, frame)
+                            clock.step(1 / 60)
+                        self.assertFalse(sheet.ready)
+                        if action == 'drag':
+                            self.assertTrue(b.bar.isSliderDown())
+                            self.app.sendEvent(b.bar, QMouseEvent(QEvent.MouseButtonRelease, end,
+                                b.bar.mapToGlobal(end), Qt.LeftButton, Qt.NoButton, Qt.NoModifier))
+                        for _ in range(30):
+                            before = b.offset
+                            clock.step(1 / 60)
+                            self.assertGreaterEqual(direction * (b.offset - before), 0)
+                            self.assertEqual(b.bar.value(), round(b.offset))
+                        clock.settle()
+                        self.assertEqual(b.offset, target)
+                        self.assertEqual(b.bar.value(), target)
+
+    def test_short_daily_board_wheel_and_touchpad(self):
+        from PySide6.QtCore import QRectF
+        b = self.full_board()
+        for size in ((1200, 672), (900, 600)):
+            self.size_window(*size)
+            for only in (False, True):
+                for pixels in (False, True):
+                    with self.subTest(size=size, only=only, pixels=pixels):
+                        self.desk.choose(int(not only))
+                        self.desk.choose(int(only))
+                        clock.settle()
+                        visible = [t for t in b.tiles if t.o.to]
+                        self.assertEqual(min(t.rect().top() for t in visible), b.TOP if only else b.TOP + 28)
+                        reached = set()
+                        for _ in range(24):
+                            for t in visible:
+                                if QRectF(b.rect()).contains(t.rect()):
+                                    self.assertIs(b.hit(t.rect().center()), t)
+                                    reached.add(t)
+                            before = visible[0].rect().top()
+                            self.wheel(b, pixels)
+                            if visible[0].rect().top() == before:
+                                break
+                        self.assertEqual(reached, set(visible))
+                        self.assertLessEqual(max(t.rect().bottom() for t in visible), b.height() - b.TOP)
+                        if not only:
+                            self.assertNotIn(b.scroll, clock.moving)
+        self.size_window(1200, 1000)
+        self.assertEqual(b.offset, 0)
+
+    def test_scrolled_daily_board_progress_and_click(self):
+        from PySide6.QtCore import QRect
+        from ok.ui.qt.common.config import cfg
+        from ok.ui.qt.kit import theme
+        from src.look import glass, style
+        self.enterContext(patch.object(cfg, 'save'))
+        self.enterContext(patch.object(cfg, 'theme_mode', cfg.theme_mode))
+        self.enterContext(patch.dict(glass.state, saved=None))
+        self.addCleanup(theme.set_theme, theme.mode)
+        b = self.full_board()
+        self.size_window(900, 600)
+        self.progress()
+        for name, color, dark in glass.SETS:
+            with self.subTest(theme=name):
+                style.choose(color, dark)
+                self.desk.choose(0)
+                clock.settle()
+                self.assertEqual(b.offset, 0)
+                area = QRect(0, 0, self.win.width(), b.y())
+                header = self.win.grab(area).toImage()
+                b.bar.setValue(b.bar.maximum())
+                self.assertEqual(header, self.win.grab(area).toImage())
+                tile = next(t for t in b.tiles if t.key == '自动悬赏')
+                was = b.picked(tile)
+                self.click(b, tile.rect().center())
+                clock.settle()
+                self.assertNotEqual(was, b.picked(tile))
+                self.desk.choose(2)
+                clock.settle()
+                self.desk.choose(1)
+                clock.settle()
+                self.assertEqual(b.offset, 0)
+
+    def test_daily_board_fit_and_focus(self):
+        from PySide6.QtCore import QRectF, Qt
+        from PySide6.QtTest import QTest
+        b = self.desk.board
+        self.size_window(1200, 800)
+        self.desk.choose(1)
+        clock.settle()
+        before = b.grab().toImage()
+        self.wheel(b)
+        self.assertEqual(before, b.grab().toImage())
+        self.size_window(900, 600)
+        self.desk.choose(0)
+        clock.settle()
+        for key in (Qt.Key_Right, Qt.Key_Left):
+            for _ in b.tiles:
+                QTest.keyClick(b, key)
+                clock.settle()
+                self.assertTrue(QRectF(b.rect()).contains(b.focus.rect()))
+
+    def test_daily_board_drag_at_edges(self):
+        from PySide6.QtCore import QEvent, QPointF, Qt
+        from PySide6.QtGui import QMouseEvent
+        from PySide6.QtTest import QTest
+        b = self.full_board()
+        self.size_window(900, 600)
+        self.desk.choose(1)
+        clock.settle()
+
+        def mouse(kind, at):
+            moving = kind == QEvent.MouseMove
+            self.app.sendEvent(b, QMouseEvent(kind, at, b.mapToGlobal(at),
+                               Qt.NoButton if moving else Qt.LeftButton,
+                               Qt.NoButton if kind == QEvent.MouseButtonRelease else Qt.LeftButton, Qt.NoModifier))
+
+        first, *_, last = [t for t in b.line() if b.picked(t)]
+        order = list(b.order)
+        mouse(QEvent.MouseButtonPress, first.rect().center())
+        mouse(QEvent.MouseMove, QPointF(first.rect().center().x(), b.height() - 2))
+        clock.settle()
+        self.assertEqual(b.offset, b.bar.maximum())
+        self.assertGreater(b.offset, 0)
+        QTest.keyClick(b, Qt.Key_Escape)
+        clock.settle()
+        self.assertEqual(b.order, order)
+        self.assertEqual(b.offset, 0)
+        b.bar.setValue(b.bar.maximum())
+        mouse(QEvent.MouseButtonPress, last.rect().center())
+        at = QPointF(first.rect().center().x(), 2)
+        mouse(QEvent.MouseMove, at)
+        clock.settle()
+        mouse(QEvent.MouseButtonRelease, at)
+        clock.settle()
+        self.assertEqual(b.offset, 0)
+        self.assertEqual(last.no, 11)  # 接续任务仍排在十项日常之后
+        self.assertIsNone(b.held)
+
+    def test_daily_board_partial_sheet_and_return(self):
+        from PySide6.QtCore import QRectF
+        b = self.full_board()
+        self.size_window(900, 600)
+        self.desk.choose(0)
+        clock.settle()
+        tile = next(t for t in b.tiles if t.key == '希尔伯特旅馆')
+        b.bar.setValue(round(tile.slot[1] - b.height() + 24))
+        self.assertGreater(tile.rect().bottom(), b.height())
+        def opening():
+            b.open(tile)
+            self.assertIsNone(self.desk.sheet)
+
+        self.smooth_move(b, opening)
+        self.assertTrue(QRectF(b.rect()).contains(tile.rect()))
+        clock.settle()
+        position = tile.rect()
+        self.desk.unfold(self.desk.sheet)
+        clock.settle()
+        self.desk.fold()
+        clock.settle()
+        self.assertEqual(tile.rect(), position)
+
     def test_daily_schedule_opens_only_on_daily_page(self):
         self.pick(self.daily)
         clock.settle()

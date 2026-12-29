@@ -1062,11 +1062,12 @@ def turned(win):
                 scroll_hint(area)
 
 
-def scroll_hint(area):
+def scroll_hint(area, bars=None):
     """滚动条只在鼠标移上来或正在滚动时出现。"""
     from ok.ui.qt.kit.theme import set_style_property
     timer = QTimer(area, singleShot=True, interval=650)
-    bars = area.verticalScrollBar(), area.horizontalScrollBar()
+    if bars is None:
+        bars = area.verticalScrollBar(), area.horizontalScrollBar()
     before = [bar.property('active') for bar in bars]
     area.setProperty('scrollHint', True)
 

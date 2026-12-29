@@ -6,9 +6,9 @@ from itertools import groupby
 from math import hypot
 from time import monotonic
 
-from PySide6.QtCore import QEvent, QObject, QPoint, QPointF, QRect, QRectF, Qt, QTimer, Signal
+from PySide6.QtCore import QEvent, QObject, QPoint, QPointF, QRect, QRectF, QSignalBlocker, Qt, QTimer, Signal
 from PySide6.QtGui import QLinearGradient, QPainter, QPixmap, QRegion
-from PySide6.QtWidgets import QApplication, QFrame, QScrollArea, QTextBrowser, QWidget
+from PySide6.QtWidgets import QApplication, QFrame, QScrollArea, QScrollBar, QTextBrowser, QWidget
 
 from ok import og
 from ok.ui.qt.kit import theme
@@ -25,6 +25,7 @@ from src.look.icons import icon
 from src.look.melt import FOLD, seen
 from src.look.motion import (CLOSE, DROP, FLOW, LIGHT, OUT, PAGE, POP, SLIDE, WINDOW, Spring, clock, cut, mix)
 from src.look.popups import Help, Twin
+from src.look.shell import scroll_hint
 from src.look.tasklist import TaskList
 from src.task_settings import ADVANCED, assist_hint, resume_label
 
@@ -91,7 +92,7 @@ class Tile:
         self.was = now
 
     def rect(self):
-        return QRectF(self.x.x, self.y.x, self.w, TALL)
+        return QRectF(self.x.x, self.y.x - self.owner.offset, self.w, TALL)
 
     def tick(self, on, at=None):
         if at is not None:
@@ -107,7 +108,7 @@ class Tile:
         size = mix(.88, 1, self.o.x) * (1 + .04 * self.up.x) * (1 - .06 * dive) * self.press.x
         p.save()
         p.setOpacity(p.opacity() * seen)
-        p.translate(snapped(self.x.x, d) + self.w / 2, snapped(self.y.x, d) + TALL / 2)
+        p.translate(snapped(self.x.x, d) + self.w / 2, snapped(self.y.x - self.owner.offset, d) + TALL / 2)
         if abs(size - 1) > 1e-4 or self.turn.x:
             p.rotate(self.turn.x)
             p.scale(size, size)
@@ -194,6 +195,8 @@ class Panel(QWidget):
         self.setFocusPolicy(Qt.StrongFocus)
         self.focus = None
 
+    offset = 0.
+
     def hit(self, pos):
         for tile in reversed(self.tiles):
             if tile.o.to and tile.rect().contains(pos):
@@ -206,7 +209,7 @@ class Panel(QWidget):
         found = self.hit(pos) if pos else None
         for tile in self.tiles:
             if tile is found:
-                tile.spot = (pos.x() - tile.x.x, pos.y() - tile.y.x)
+                tile.spot = (pos.x() - tile.x.x, pos.y() - tile.rect().top())
                 tile.moved()
             if tile.light.to != float(tile is found):
                 tile.light.aim(float(tile is found))
@@ -229,6 +232,16 @@ class Board(Panel):
         super().__init__(desk, task, parent)
         self.only, self.back = desk.only, None
         self.count = Spring(float(self.only), PAGE, .002, [self.update])
+        self.fade = None
+        self.pending_sheet = None
+        self.sheets = set()
+        self.waiting = None
+        self.scroll = Spring(0, (.24, 1.), .05, [self.scrolled])
+        self.bar = QScrollBar(Qt.Vertical, self)
+        self.bar.setFocusPolicy(Qt.NoFocus)
+        self.bar.valueChanged.connect(self.seek)
+        self.bar.installEventFilter(self)
+        scroll_hint(self, (self.bar,))
         self.table = daily_items(task)
         self.order = daily_order.arranged(task.config)
         self.heads = []
@@ -300,9 +313,106 @@ class Board(Panel):
                     put(tile, i, y)
                     move(tile.o, 1)
                 y += -(-len(own) // n) * (TALL + SPACE_Y) + 10
+        bottom = max((t.slot[1] + TALL for t in self.tiles if t.o.to), default=0)
+        limit = max(0, bottom + self.TOP - self.height())
+        self.bar.setGeometry(self.width() - 9, 0, 9, self.height())
+        self.bar.setPageStep(self.height())
+        # 清单缩短时，滚动条自己夹紧数值，不能让 valueChanged 打断卡片回位。
+        with QSignalBlocker(self.bar):
+            self.bar.setRange(0, limit)
+        self.bar.setVisible(limit > 0)
+        if self.destination() > limit or still and self.offset > limit:
+            self.scroll_to(min(self.destination(), limit), still, (.40, 1.))
         self.update()
 
+    def destination(self):
+        return self.scroll.to if self.waiting is None else self.waiting
+
+    def scroll_to(self, target, immediate=False, feel=(.24, 1.)):
+        # Desk 已经放开的小窗可能还在收起。等最后一张收完，再去最新的目标。
+        if self.sheets and (target != self.offset or self.waiting is not None):
+            self.waiting = target
+            for sheet in tuple(self.sheets):
+                sheet.turn(False)
+        elif immediate:
+            self.scroll.jump(target)
+        else:
+            self.scroll.aim(target, feel)
+
+    def dismiss_sheets(self):
+        self.waiting = self.pending_sheet = None
+        for sheet in tuple(self.sheets):
+            sheet.close_now()
+
+    def sheet_closed(self, sheet):
+        self.sheets.discard(sheet)
+        if not self.sheets and self.waiting is not None:
+            target, self.waiting = self.waiting, None
+            target = min(target, self.bar.maximum())
+            self.scroll_to(target, immediate=target == self.offset)
+
+    def scrolled(self):
+        self.offset = max(0., self.scroll.x)
+        self.bar.setValue(min(round(self.offset), self.bar.maximum()))
+        if self.pending_sheet and self.scroll not in clock.moving:
+            tile, self.pending_sheet = self.pending_sheet, None
+            if self.isVisible() and tile.o.to and not self.running and QRectF(self.rect()).contains(tile.rect()):
+                self.desk.open_sheet(self, tile, cut(self.count.x))
+        if self.held:
+            self.held.y.jump(self.down['off'][1] + self.down['last'].y() + self.offset)
+            self.over(self.held)
+        self.update()
+
+    def seek(self, value):
+        if self.waiting is not None or value != min(round(self.offset), self.bar.maximum()):
+            self.pending_sheet = None
+            following = self.bar.isSliderDown() and self.scroll in clock.moving
+            if self.sheets or following:
+                # 原生滑块先改值再发信号，收窗截图前先还原到清单的实际位置。
+                with QSignalBlocker(self.bar):
+                    self.bar.setValue(round(self.offset))
+            self.scroll_to(value, immediate=not following)
+
+    def eventFilter(self, obj, event):
+        if obj is self.bar and event.type() == QEvent.Wheel:
+            self.wheelEvent(event)
+            return event.isAccepted()
+        return super().eventFilter(obj, event)
+
+    def wheelEvent(self, event):
+        delta = event.pixelDelta().y() or event.angleDelta().y() * (TALL + SPACE_Y) / 120
+        if not delta or not self.bar.maximum() or self.down:
+            return event.ignore()
+        self.desk.stage.stop()
+        self.scroll_to(cut(self.destination() - delta, 0, self.bar.maximum()))
+        self.desk.close_sheet()
+        event.accept()
+
+    def reveal(self, tile):
+        y = tile.slot[1]
+        target = cut(self.destination(), y + TALL + self.TOP - self.height(), y - self.TOP)
+        target = cut(target, 0, self.bar.maximum())
+        self.scroll_to(target)
+
+    def edge(self, hand):
+        if self.down is not hand or not self.held or not self.isVisible():
+            return
+        y = hand['last'].y()
+        direction = -1 if y < 32 else 1 if y > self.height() - 32 else 0
+        target = cut(self.offset + direction * 6, 0, self.bar.maximum())
+        if target != self.offset:
+            self.scroll_to(target, True)
+            clock.after(1 / 60, lambda: self.edge(hand))
+        else:
+            hand['edge'] = False
+
     def show_only(self, only, still=False):
+        if self.sheets:
+            self.dismiss_sheets()
+            still = True
+        self.cancel()
+        self.focus = None
+        self.scroll_to(0, still, (.40, 1.))
         self.only = self.desk.only = only
         self.place(still)
         self.desk.hint()
@@ -316,6 +426,7 @@ class Board(Panel):
         self.place(True)
 
     def resizeEvent(self, _):
+        self.dismiss_sheets()
         self.place(True)
 
     # ---- 画 ----
@@ -329,7 +440,7 @@ class Board(Panel):
                     p.setOpacity(cut(seen.x))
                     p.setFont(font(13, 500))
                     p.setPen(theme.color('text_secondary'))
-                    p.drawText(QRectF(self.LEFT + 4, top.x, 300, 20), Qt.AlignLeft | Qt.AlignVCenter, name)
+                    p.drawText(QRectF(self.LEFT + 4, top.x - self.offset, 300, 20), Qt.AlignLeft | Qt.AlignVCenter, name)
             p.setOpacity(1)
             self.scene(p, d, frost=self.frosted)
             self.desk.soften(p, self)
@@ -337,6 +448,27 @@ class Board(Panel):
                 p.setPen(theme.color('link'))
                 p.setBrush(Qt.NoBrush)
                 p.drawRoundedRect(self.focus.rect().adjusted(1.5, 1.5, -1.5, -1.5), 22, 22)
+
+            if self.offset:
+                self.fade_top(p, d)
+
+    def fade_top(self, p, d):
+        """贴着页签的一小条用同位置的底图淡出，渐变主题也不会露出色差。"""
+        key = self.width(), self.window().size(), self.mapTo(self.window(), QPoint()), d, glass.look()
+        if not self.fade or self.fade[0] != key:
+            image = QPixmap(round(self.width() * d), round(self.TOP * d))
+            image.setDevicePixelRatio(d)
+            image.fill(Qt.transparent)
+            with QPainter(image) as q:
+                self.desk.sky(q, self)
+                q.setCompositionMode(QPainter.CompositionMode_DestinationIn)
+                brush = QLinearGradient(0, 0, 0, self.TOP)
+                brush.setColorAt(0, Qt.black)
+                brush.setColorAt(1, Qt.transparent)
+                q.fillRect(0, 0, self.width(), self.TOP, brush)
+            self.fade = key, image
+        p.setOpacity(cut(self.offset / self.TOP))
+        p.drawPixmap(0, 0, self.fade[1])
 
     def scene(self, p, d, skip=None, frost=None):
         level = lambda t: 2 if t is self.held or t.up.x > .01 else 0 if t.dive.x > .01 else 1
@@ -437,6 +569,9 @@ class Board(Panel):
         pos = event.position()
         tile = self.hit(pos)
         self.focus = None
+        self.waiting = self.pending_sheet = None
+        if self.offset <= self.bar.maximum():
+            self.scroll.jump(self.offset)
         if not tile:
             return
         self.desk.stage.stop()
@@ -448,7 +583,7 @@ class Board(Panel):
         tile.press.aim(.97, OUT)
         now = monotonic()
         self.down = dict(tile=tile, start=pos, last=pos, at=now, v=[0., 0.], arrow=self.arrow(tile, pos), up=False,
-                         off=(tile.x.x - pos.x(), tile.y.x - pos.y()), order=list(self.order), back=None)
+                         origin=self.offset, off=(tile.x.x - pos.x(), tile.rect().top() - pos.y()), order=list(self.order), back=None)
 
     mouseDoubleClickEvent = mousePressEvent
 
@@ -459,9 +594,9 @@ class Board(Panel):
             return
         tile, now = hand['tile'], monotonic()
         if not hand['up']:
-            if self.running or hypot(pos.x() - hand['start'].x(), pos.y() - hand['start'].y()) < 5:
+            if self.running or tile.plain or hypot(pos.x() - hand['start'].x(), pos.y() - hand['start'].y()) < 5:
                 return
-            hand.update(up=True, back=self.keep(), off=(tile.x.x - pos.x(), tile.y.x - pos.y()))
+            hand.update(up=True, back=self.keep())
             self.held = tile
             self.desk.close_sheet()
             tile.press.aim(1, LIGHT)
@@ -473,7 +608,7 @@ class Board(Panel):
             hand['v'][i] = mix(hand['v'][i], move / dt, .4)
         hand.update(last=pos, at=now)
         tile.x.jump(hand['off'][0] + pos.x())
-        tile.y.jump(hand['off'][1] + pos.y())
+        tile.y.jump(hand['off'][1] + pos.y() + self.offset)
         tile.turn.aim(cut(hand['v'][0] * .0022, -2.8, 2.8), (.26, .9))
 
         def rest():
@@ -482,6 +617,9 @@ class Board(Panel):
                 hand['v'] = [0., 0.]
         clock.after(.07, rest)
         self.over(tile)
+        if not hand.get('edge'):
+            hand['edge'] = True
+            self.edge(hand)
 
     def mouseReleaseEvent(self, event):
         hand, self.down = self.down, None
@@ -495,7 +633,7 @@ class Board(Panel):
             if (hand['arrow'] or tile.plain) and not self.running:
                 self.open(tile)
             else:
-                self.toggle(tile, (event.position().x() - tile.x.x - tile.w / 2, event.position().y() - tile.y.x - TALL / 2))
+                self.toggle(tile, (event.position().x() - tile.x.x - tile.w / 2, event.position().y() - tile.rect().top() - TALL / 2))
         self.hover(event.position())
 
     def drop(self, hand, undo=False):
@@ -503,6 +641,7 @@ class Board(Panel):
         self.held = None
         if undo:
             hand['back']()
+            self.scroll_to(hand['origin'])
         tile.x.v, tile.y.v = cut(v[0], -2200, 2200), cut(v[1], -2200, 2200)
         tile.x.aim(tile.slot[0], DROP)
         tile.y.aim(tile.slot[1], DROP)
@@ -513,12 +652,14 @@ class Board(Panel):
 
     def cancel(self):
         """按 Esc 把正在拖的放回原处。"""
+        self.pending_sheet = None
         hand, self.down = self.down, None
         if hand and hand['up']:
             self.drop(hand, True)
             return True
 
     def keyPressEvent(self, event):
+        self.pending_sheet = None
         self.desk.stage.stop()
         key, line = event.key(), [t for t in self.line() if t.o.to]
         if not self.only:
@@ -540,6 +681,7 @@ class Board(Panel):
                     self.told(self.focus, back)
             else:
                 self.focus = line[int(cut(line.index(self.focus) + step, 0, len(line) - 1))]
+            self.reveal(self.focus)
             self.update()
         elif key in (Qt.Key_Space, Qt.Key_Return, Qt.Key_Enter) and self.focus in line:
             self.open(self.focus) if self.focus.plain else self.toggle(self.focus)
@@ -553,7 +695,11 @@ class Board(Panel):
             return self.toggle(tile)
         if not tile.keys:
             return self.desk.hint('这一项没有需要改的设置')
-        self.desk.open_sheet(self, tile, cut(self.count.x))
+        self.reveal(tile)
+        if self.scroll in clock.moving or self.waiting is not None:
+            self.pending_sheet = tile
+        else:
+            self.desk.open_sheet(self, tile, cut(self.count.x))
 
     # ---- 运行 ----
     def follow(self, active):
@@ -757,6 +903,8 @@ class Sheet(QWidget):
         from src import daily_extended_ui as extended
         self.WIDE = extended.sheet_width(self.task, tile)
         self.back = None
+        if isinstance(owner, Board):
+            owner.sheets.add(self)
         self.grow = Spring(0, WINDOW, .002, [self.follow])
         self.rows = QWidget(self)
         self.rows.hide()
@@ -868,11 +1016,16 @@ class Sheet(QWidget):
         self.shoot()
         self.grow.aim(float(on), WINDOW if on else CLOSE)
 
-    def shoot(self):
-        """开合的时候底下是静止的：拍下来垫着，不用每帧重画。底下正在动就不拍，照实画。"""
+    def drop_background(self):
         self.back = None
         self.setAttribute(Qt.WA_OpaquePaintEvent, False)
-        if not self.ready or any(s in clock.moving for t in self.owner.tiles for s in (t.x, t.y, t.on, t.o)):
+
+    def shoot(self):
+        """开合的时候底下是静止的：拍下来垫着，不用每帧重画。底下正在动就不拍，照实画。"""
+        self.drop_background()
+        if not self.ready or getattr(self.owner, 'scroll', None) in clock.moving:
+            return
+        if any(s in clock.moving for t in self.owner.tiles for s in (t.x, t.y, t.on, t.o)):
             return
         if any(twin.moving for twin in self.host.findChildren(Twin, options=Qt.FindDirectChildrenOnly)):
             return  # 说明或面板正在收回去，拍下来会停在半路
@@ -897,6 +1050,8 @@ class Sheet(QWidget):
             self.desk.sheet = None
         self.hide()
         self.deleteLater()
+        if isinstance(self.owner, Board):
+            self.owner.sheet_closed(self)
 
     def small(self):
         corner = self.owner.mapTo(self.host, self.tile.rect().topLeft())
@@ -916,6 +1071,7 @@ class Sheet(QWidget):
         self.plate = QRectF(mix(a.x(), b.x(), x), mix(a.y(), b.y(), x), mix(a.width(), b.width(), x), mix(a.height(), b.height(), x))
         area = self.plate.united(b).toAlignedRect().adjusted(-self.PAD, -self.PAD, self.PAD, self.PAD)
         if self.geometry() != area:
+            self.drop_background()
             self.setGeometry(area)
         hide = cut(x * 3.5)
         if self.tile.hide != hide:
@@ -927,8 +1083,7 @@ class Sheet(QWidget):
             corner = self.plate.topLeft() - QPointF(self.pos())
             self.rows.move(round(corner.x() + 8), round(corner.y() + self.HEAD))
             if not self.rows.isVisible():
-                self.back = None
-                self.setAttribute(Qt.WA_OpaquePaintEvent, False)
+                self.drop_background()
                 self.owner.update()
             self.rows.show()
         self.update()
@@ -936,9 +1091,12 @@ class Sheet(QWidget):
     def under(self, q):
         self.desk.host_sky(q)
         corner = self.owner.mapTo(self.host, QPointF(0, 0))
+        q.save()
         q.translate(corner)
+        if isinstance(self.owner, Board):
+            q.setClipRect(self.owner.rect(), Qt.IntersectClip)
         self.owner.scene(q, 1., skip=self.tile)
-        q.translate(-corner)
+        q.restore()
 
     def paintEvent(self, _):
         d, x = self.devicePixelRatioF(), self.grow.x
@@ -1624,7 +1782,7 @@ class Desk(QWidget):
         w, h, start = self.stage.width(), self.stage.height(), self.stage.y()
         cuts = [start]
         if self.board and not self.board.isHidden():
-            cuts += [self.board.y() + t for t in sorted({s.y.to - 5 for s in self.board.tiles if s.o.to})[1:]]
+            cuts += [self.board.y() - self.board.offset + t for t in sorted({s.y.to - 5 for s in self.board.tiles if s.o.to})[1:]]
         elif self.cards and not self.cards.isHidden():
             body = self.cards.body
             top = self.cards.y() - self.cards.verticalScrollBar().value()
@@ -1635,7 +1793,8 @@ class Desk(QWidget):
     # ---- 页签 ----
     def tab(self, index):
         name = self.words[index]
-        self.close_sheet()
+        if not self.board or name == '本次进度':
+            self.close_sheet(now=self.board is not None)
         if name == '本次进度':
             return self.swap(lambda: self.show_info(True))
         if self.info and not self.info.isHidden():
@@ -1758,6 +1917,10 @@ class Desk(QWidget):
         self.sheet = Sheet(self, owner, tile, count)
 
     def close_sheet(self, now=False):
+        if self.board:
+            self.board.pending_sheet = None
+            if now:
+                self.board.dismiss_sheets()
         if self.sheet:
             self.sheet.close_now() if now else self.sheet.turn(False)
             self.sheet = None
