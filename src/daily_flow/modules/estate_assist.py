@@ -217,16 +217,54 @@ class EstateAssistRun:
             return (len(now) == len(done) and all(ui.same_team(one.faces, other.faces) for one, other in zip(now, done))
                     and ui.again(frame, task))
 
+        started, previous = None, None
+
+        def trace(detail):
+            nonlocal previous
+            if previous != detail and callable(getattr(task, 'log_info', None)):
+                task.log_info(f'一键协助核验 +{monotonic() - started:.1f}秒：{detail}')
+            previous = detail
+
+        def back(frame):
+            page = self.place(frame)
+            if page == ui.OVERVIEW:
+                trace('看到协助总览')
+                return page
+            state = ui.entrance(frame, task) if page == ESTATE else None
+            trace(f'页面 {page or "未认出"}，协助入口 {state or "未读取"}')
+            return ESTATE if state in (ui.FREE, ui.FULL) else None
+
         def counting(frame):
             view = ui.overview(frame, task)
-            return view if view and all(ui.running(view, row) for row in done) else None
+            if not view:
+                trace('未读到总览次数和地产行')
+                return None
+            matched = [ui.running(view, row) for row in done]
+            rows = '、'.join(row.state for row in view.rows)
+            detail = f'总览 {view.count}，逐行 {rows}，报告 {len(done)} 处，奖励和头像均吻合 {sum(matched)} 处'
+            if not all(matched):
+                active = [row for row in view.rows if row.state == ui.RUNNING]
+                for i, (item, ok) in enumerate(zip(done, matched), 1):
+                    if not ok:
+                        reward = any(ui.alike(row.reward, item.reward) for row in active)
+                        detail += f'；报告第{i}处' + ('奖励吻合、头像不符' if reward else '未找到计时且奖励吻合的行')
+            trace(detail)
+            return view if all(matched) else None
 
         def receipt():
-            # 两种落点都核对原报告里的每支队伍；总览满额本身不是回执。
-            back = lambda frame: self.at(ui.OVERVIEW)(frame) or self.settled(frame) and ESTATE
-            if self.wait(back, 15, missing) == ESTATE:
-                self.open_overview()
-            return self.wait(counting, 10, missing)
+            nonlocal started
+            started = monotonic()
+            trace(f'已点「一键协助」，报告 {len(done)} 处')
+            try:
+                if self.wait(back, 15, missing) == ESTATE:
+                    trace('已确认地产页，准备打开总览')
+                    self.open_overview()
+                result = self.wait(counting, 10, missing)
+            except UnstableEvidence:
+                trace(f'未连续核对成功，最后读数：{previous}')
+                raise
+            trace('已连续确认原队伍计时')
+            return result
         view = self.submit('assist_again', ui.REPORT, '原来的人接着去协助', ui.AGAIN, ready, receipt)
         self.claimed += '，原来的人接着去了'
         return view

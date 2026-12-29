@@ -225,6 +225,7 @@ class Fakes(unittest.TestCase):
         self.journal = ActionJournal(Path(folder.name) / 'daily.json', Path(folder.name) / 'estate.txt')
         self.own = self.journal.for_module('estate_assist')     # 协助的记录单独放，只锁自己
         self.info = {}
+        self.logs = []
         INTERRUPTIONS.clear()
         self.addCleanup(INTERRUPTIONS.clear)
 
@@ -252,7 +253,7 @@ class Fakes(unittest.TestCase):
             game.now += seconds
         native = self.native(game)
         task = NS(config={assist.ENABLED: True} if config is None else config, sleep=sleep, info_set=self.info.__setitem__,
-                  check_exit_policy=lambda: None,
+                  log_info=self.logs.append, check_exit_policy=lambda: None,
                   executor=NS(interaction=NS(foreground_input=lambda: native), method=NS(hwnd_window=native.hwnd_window)))
         return task, native, NS(assert_valid=lambda: None), ActionGateway(task, self.own)
 
@@ -490,6 +491,43 @@ class ClaimTests(Fakes):
         result = self.play(game)
         self.assertEqual((result.status, result.verified_actions), (ModuleStatus.COMPLETED, 2))
         self.assertEqual(game.clicks, ['city', 'estate', 'claim', 'again'])
+
+    def test_repeat_return_matches_overview_or_settled_estate(self):
+        run = assist.EstateAssistRun(NS(log_info=self.logs.append), None, None, None)
+        report = [NS(name=ESTATES[0])]
+        run.wait = Mock(side_effect=[report, report, True, ui.OVERVIEW, None])
+        run.submit = lambda *args: args[-1]()
+        run.claim()
+        back = run.wait.call_args_list[-2].args[0]
+        frame = object()
+        for page in (ui.OVERVIEW, ESTATE, ui.REPORT, ui.PICK, CITY, MENU, HOME, None):
+            for state in (ui.FREE, ui.FULL, ui.CLAIMABLE, ui.UNKNOWN):
+                with self.subTest(page=page, state=state), patch.object(ui, 'entrance', return_value=state):
+                    run.place = lambda _: page
+                    original = run.at(ui.OVERVIEW)(frame) or run.settled(frame) and ESTATE
+                    self.assertEqual(back(frame) or None, original or None)
+
+    def test_three_repeats_require_all_original_teams_and_diagnose_mismatch(self):
+        for swap in (None, [7, 8]):
+            with self.subTest(swap=swap):
+                game = Game('召回', '召回', '召回', total=3, done=(1, 0, 2), again='overview', swap=swap)
+                game.report = lambda: [(row, 165*i) for i, row in enumerate(game.back)]  # 三行同时出现
+                self.logs.clear()
+                result = self.play(game)
+                logs = self.logs
+                self.assertTrue(logs)
+                self.assertIn('一键协助核验 +0.0秒', logs[0])
+                self.assertTrue(any('看到协助总览' in line for line in logs))
+                self.assertEqual(game.clicks.count('again'), 1)
+                if swap:
+                    self.assertIs(result.status, ModuleStatus.UNCERTAIN)
+                    self.assertEqual(self.kept()[0], 'assist_again')
+                    self.assertIn('总览 3/3', logs[-1])
+                    self.assertIn('奖励和头像均吻合 2 处', logs[-1])
+                    self.assertIn('报告第3处奖励吻合、头像不符', logs[-1])
+                else:
+                    self.assertEqual((result.status, result.verified_actions), (ModuleStatus.COMPLETED, 2))
+                    self.assertIn('已连续确认原队伍计时', logs[-1])
 
     def test_full_overview_alone_does_not_confirm_repeat(self):
         game = Game('召回', '召回', '召回', total=3, done=(0, 1), again='overview', swap=[7, 8])
