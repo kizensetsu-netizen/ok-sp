@@ -6,6 +6,7 @@ from src.daily_flow.journal import ActionJournal
 from src.daily_flow.modules import (
     combat, energy_refill, training_goal, training_options, training_queue, training_run)
 from src.daily_flow.modules.training_nav import prepare
+from src.daily_flow import battle_mode
 from src import task_settings
 from src.daily_flow import stop_outcome
 from src.tasks.CombatTask import TIMEOUT, CombatTask
@@ -38,7 +39,7 @@ class TrainingTask(CombatTask):
             self, [training_run.TARGET, training_goal.GOAL, training_run.ALLOW, training_run.RATE, energy_refill.LIMIT],
             [combat.ATTACK, combat.OPTIONAL['parry'], combat.OPTIONAL['dodge'], combat.FINISH, combat.LOCK_ONCE,
              '大招 Q', '技能 E', training_run.RUNS, training_run.BUDGET, training_run.RESERVE,
-             ENABLE, QUEUE, TIMEOUT],
+             ENABLE, QUEUE, battle_mode.restore_option(self), TIMEOUT],
             descriptions={**combat.DESCRIPTIONS,
                           training_goal.GOAL: '打培养目标列表里第一个能自动打的，没有才打上方副本。',
                           training_goal.ONLY: '关：看全部材料。开：只看当前危情等级用得上的材料。',
@@ -121,6 +122,8 @@ class TrainingTask(CombatTask):
             raise
         self._show_queue(report, report.stop)
         self.check_exit_policy()
+        if not report.stop:
+            battle_mode.put_back(self, native, lease, journal)
         self.show_outcome(result)
 
     def _run_goal(self, native, lease, journal):
@@ -173,6 +176,8 @@ class TrainingTask(CombatTask):
             self._show_rounds(receipt, None if verified >= receipt.planned_runs
                               else str(result).splitlines()[-1])
         self.check_exit_policy()
+        if not skipped:
+            battle_mode.put_back(self, native, lease, journal)
         self.show_outcome(skipped or result, result)
         return None
 
@@ -187,6 +192,7 @@ class TrainingTask(CombatTask):
             journal = journal.for_module('training')
             journal.assert_clear()
             native = self.executor.interaction.foreground_input()
+            battle_mode.begin(self)
             try:
                 try:
                     queue = training_queue.read(self.config)
@@ -207,6 +213,7 @@ class TrainingTask(CombatTask):
                     return
                 self._run_target(native, lease, journal, target)
             finally:
+                battle_mode.put_back(self)
                 monitors = native.hwnd_window.visible_monitors
                 if native in monitors:
                     monitors.remove(native)

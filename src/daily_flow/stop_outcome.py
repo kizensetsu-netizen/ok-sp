@@ -60,6 +60,7 @@ class Run:
     start: tuple = ()
     begun: bool = False
     history: frozenset = frozenset()
+    ended: str | None = None  # 收尾前定下的停手原因，空字符串是没有停手
 
     @classmethod
     def begin(cls, journal):
@@ -77,9 +78,13 @@ class Run:
                                or any(record.file_name == name and _identity(record) in old
                                       for record in _records(self.journal)))
 
+    def settled(self):
+        """活已经做完，要去收尾。收尾途中按 F10 照样停手，但不算成这一次没做完。"""
+        return replace(self, ended=INTERRUPTIONS.hard_stop or '')
+
     @property
     def stop(self):
-        text = INTERRUPTIONS.hard_stop if self.begun else None
+        text = (INTERRUPTIONS.hard_stop if self.ended is None else self.ended) if self.begun else None
         return stop_cause(text) if text else None
 
 

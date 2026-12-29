@@ -144,6 +144,83 @@ class SettingsPageTests(unittest.TestCase):
 
         self.native.send_reward_point = fold
 
+    def test_restore_from_menu_with_real_option_templates(self):
+        self.restore_template_path(False)
+
+    def test_restore_from_world_with_real_option_templates(self):
+        self.restore_template_path(True)
+
+    def test_confirmed_classic_but_close_failed(self):
+        self.restore_template_path(False, fail_close=True)
+
+    def restore_template_path(self, world, fail_close=False):
+        self.task.executor.next_frame = self.task.next_frame
+        self.frame[:] = 18
+        for name, x, y in (('menu_anchor', 274, 287), ('pass_entry', 1424, 425)):
+            mark = template(name)
+            self.features.feature_dict['sp_auto_'+name] = NS(mat=mark)
+            h, w = mark.shape[:2]
+            self.frame[y:y+h, x:x+w] = mark
+        self.put('gear', 1537, 303)
+        menu = self.frame.copy()
+        if world:
+            self.frame[:] = 18
+            for name, x, y in (('hud_h', 322, 41), ('hud_tab', 1822, 1026), ('hud_esc', 1812, 92)):
+                mark = template(name)
+                self.features.feature_dict['sp_auto_'+name] = NS(mat=mark)
+                h, w = mark.shape[:2]
+                self.frame[y:y+h, x:x+w] = mark
+            home = self.frame.copy()
+
+            def esc(check):
+                check()
+                self.frame[:] = home if self.actions else menu
+                self.actions.append('esc')
+
+            self.native.send_reward_esc = esc
+
+        def click(action, point, check):
+            check()
+            click_policy.check_reward(action, point)
+            self.actions.append(action)
+            if action == 'settings_menu':
+                self.frame[:] = 18
+                self.put('title', 108, 37)
+                self.put('close', 1815, 30)
+                self.battle()
+            elif action == 'settings_open_simple':
+                self.dropdown()
+                self.native.send_reward_point = click
+            elif action == 'settings_pick_classic':
+                self.frame[510:740, 1544:] = 18
+                self.put('classic_current', 1574, 529)
+            elif action == 'settings_close_classic':
+                if fail_close:
+                    raise RuntimeError('窗口失焦')
+                self.frame[:] = menu
+            else:
+                self.fail(action)
+
+        self.native.send_reward_point = click
+        if fail_close:
+            self.task.config = {mode.RESTORE: True}
+            self.native.identity = 7
+            info = {}
+            self.task.info_set = info.__setitem__
+            self.task._restore_mode = 7
+            with patch('src.daily_flow.player_input.PlayerInput') as listener:
+                listener.return_value.__enter__.return_value.any_input = False
+                mode.put_back(self.task, self.native, NS(assert_valid=lambda: None), NS(assert_clear=lambda: None))
+            reminder = info['操作模式']
+            self.assertIn('已确认经典模式', reminder)
+            self.assertIn('设置页', reminder)
+            self.assertNotIn('还是简化模式', reminder)
+        else:
+            mode.ensure_simple(self.task, self.native, NS(assert_valid=lambda: None),
+                               NS(assert_clear=lambda: None), restore=True)
+        expected = ['settings_menu', 'settings_open_simple', 'settings_pick_classic', 'settings_close_classic']
+        self.assertEqual(self.actions, ['esc', *expected, 'esc'] if world else expected)
+
     def test_cold_white_in_the_open_list(self):
         self.dropdown()
         self.frame = cv2.transform(self.frame, np.diag([1.15, 1., .85]))

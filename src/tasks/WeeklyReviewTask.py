@@ -2,6 +2,7 @@
 from ok import BaseTask
 from ok.ui.qt.kit import icon
 
+from src.daily_flow import battle_mode
 from src import task_settings, weekly_ledger_ui
 from src import consumption_ui
 from src.daily_flow import consumption_plan as consumption
@@ -46,7 +47,7 @@ class WeeklyReviewTask(DailyUnifiedTask):
         task_settings.arrange(
             self,
             [consumption.WEEK_MODE_KEY, weekly_review_runner.STAGE_KEY],
-            [*FIGHT, '保存执行报告', TIMEOUT, weekly_review.LEDGER_UI_KEY],
+            [*FIGHT, battle_mode.restore_option(self), '保存执行报告', TIMEOUT, weekly_review.LEDGER_UI_KEY],
             descriptions={
                 **{key: combat.DESCRIPTIONS[key] for key in FIGHT},
                 weekly_review_runner.STAGE_KEY: '选择要挑战的阶段；最高已解锁需要进入副本后确认。',

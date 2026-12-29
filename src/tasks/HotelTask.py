@@ -1,5 +1,6 @@
 """希尔伯特旅馆独立实验入口。"""
 
+from src.daily_flow import battle_mode
 from src import task_settings
 from src.daily_flow.reconnect import monotonic
 from src.daily_flow import stop_outcome
@@ -73,7 +74,7 @@ class HotelTask(CombatTask):
              hotel_roster.CFG_LINEUP,
              hotel_roster.CFG_AUTO_REGISTER, hotel_strategy.CFG_SMART_CARDS, hotel_strategy.CFG_AUTO_REFRESH, hotel_policy.TRACK,
              hotel_policy.WISHLIST, combat.ATTACK, combat.LOCK_ONCE, combat.OPTIONAL['parry'],
-             hotel_fight.DODGE, '大招 Q', '技能 E', hotel_support.AUTO, hotel_support.ORDER, TIMEOUT],
+             hotel_fight.DODGE, '大招 Q', '技能 E', hotel_support.AUTO, hotel_support.ORDER, battle_mode.restore_option(self), TIMEOUT],
             descriptions={
                 **combat.DESCRIPTIONS,
                 hotel_roster.CFG_AUTO_ROSTER: '默认关闭。开启后按主 C 配队，跟随队伍时保留已有队伍。',

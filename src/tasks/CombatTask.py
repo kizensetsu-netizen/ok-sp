@@ -44,7 +44,7 @@ class CombatTask(stop_outcome.StopReport, BaseSPTask):
     def arrange_settings(self):
         task_settings.arrange(
             self, [ATTACK, OPTIONAL['parry'], OPTIONAL['dodge']],
-            [combat.FINISH, LOCK_ONCE, SINGLE, '大招 Q', '技能 E', TIMEOUT],
+            [battle_mode.restore_option(self), combat.FINISH, LOCK_ONCE, SINGLE, '大招 Q', '技能 E', TIMEOUT],
             descriptions=combat.DESCRIPTIONS, tips=combat.TIPS)
 
     def load_config(self):
@@ -75,12 +75,15 @@ class CombatTask(stop_outcome.StopReport, BaseSPTask):
             journal = self.task_journal(journal)
             journal.assert_clear()
             native = self.executor.interaction.foreground_input()
+            battle_mode.begin(self)
             try:
                 extras.notify_started(self)
                 result = self.run_flow(native, lease, journal)
                 self.check_exit_policy()
+                battle_mode.put_back(self, native, lease, journal)
                 self.show_outcome(result)
             finally:
+                battle_mode.put_back(self)
                 monitors = native.hwnd_window.visible_monitors
                 if native in monitors:
                     monitors.remove(native)

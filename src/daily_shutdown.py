@@ -20,7 +20,10 @@ def capture_daily_game(og):
     return None
 
 
-def finish_daily(og, bound, report):
+def finish_daily(og, bound, report, *, taken_over=False):
+    if taken_over:
+        logger.info('收尾时玩家接管或操作中断，保留游戏和助手')
+        return
     # 关闭进程前也独立核对，不能只信任编排器先前给出的 overall_status。
     report.reconcile_completion()
     if (not bound or report.overall_status != 'completed' or report.pending
