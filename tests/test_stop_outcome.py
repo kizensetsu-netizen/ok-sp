@@ -1379,6 +1379,29 @@ class KnownTextTests(unittest.TestCase):
         from src.estate_run import ENTRY_UNSTABLE_NOTE
         self.assertEqual(known_cause(f'{ENTRY_UNSTABLE_NOTE}。').kind, Kind.NOT_SUBMITTED)
 
+    def test_roam_topup_failure_reasons(self):
+        from src.daily_flow import minimap_lock
+        from src.daily_flow.failure import Kind, known_cause
+        for raw, expect_advice in (
+            (f'还差 30 足迹，刷狼人没做成：{minimap_lock.STOP}；初始 0，足迹 70，礼盒已领 3/5', '锁定玩家视角'),
+            (f'还差 30 足迹，刷狼人没做成：页面未识别：{minimap_lock.MANUAL}', '锁定玩家视角'),
+            ('还差 30 足迹，刷狼人没做成：没有找到狼人；初始 0，足迹 70', '足迹自动补满'),
+            ('还差 40 足迹，补做历练没做成：未打开「允许消耗精力领奖」；初始 0，足迹 60', '允许消耗精力领奖'),
+            ('还差 20 足迹，速清空闲行程没做成：空闲行程不够；初始 0，足迹 80', '空闲行程'),
+            ('还差 30 足迹，足迹补满没做成：任务列表没读清；初始 0，足迹 70', '城中漫游'),
+            ('还差 30 足迹，足迹补满没做成：没有允许的补法；初始 0，足迹 70', '足迹自动补满'),
+            ('还差 40 足迹，打旅馆没做成：四层速刷完成：精力 30 不够双倍领取的 60，未领取住宿激励，已退出；初始 0，足迹 60', '补充精力'),
+        ):
+            with self.subTest(raw=raw[:32]):
+                cause = known_cause(raw)
+                self.assertIsNotNone(cause)
+                self.assertIs(cause.kind, Kind.PARTIAL)
+                self.assertIn(expect_advice, cause.action)
+                self.assertNotIn('初始 0', cause.reason)
+        leaked = known_cause('还差 30 足迹，刷狼人没做成：未知 C:\\Users\\Some One\\x；初始 0，足迹 70')
+        self.assertIsNotNone(leaked)
+        self.assertNotIn('Some One', leaked.reason)
+
     def test_every_known_message_still_exists_in_the_source(self):
         """原文改了就在这里失败，而不是悄悄变成「原因未确定」。"""
         import re

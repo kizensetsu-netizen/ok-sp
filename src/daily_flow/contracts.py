@@ -78,6 +78,8 @@ class ModuleResult:
     navigation_only: bool = field(default=False, kw_only=True)
     # 做完后留在与下一项共用的页面，写页面名。仅供紧接着的那一项交接，不写进报告。
     returned_page: str = field(default='', kw_only=True)
+    # 子任务停下时给出的处理建议。仅供本轮展示，不写进报告。
+    child_suggestion: str = field(default='', kw_only=True)
 
     def display_name(self) -> str:
         return self.title or self.module_id

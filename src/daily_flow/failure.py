@@ -776,6 +776,24 @@ _TAILS = re.compile(r'(?:，(?:本项已停止|已回主界面，可继续下一
 _STAGE = re.compile(r'(?P<step>[\u4e00-\u9fff]{1,8})阶段停止：')
 _MODE = re.compile(r'操作模式检查失败：(?P<rest>.+)', re.S)
 _ROUND = re.compile(r'第 \d+/\d+ 轮中止：')
+# 只在补满结论中解释这些短句，避免改变其他任务的建议。
+_TOPUP_REASONS = tuple((re.compile(pattern), kind, reason, action) for pattern, kind, reason, action in (
+    (r'没有找到狼人', Kind.PARTIAL, None, '可稍后再试，或在「足迹自动补满」里开启其他补法'),
+    (r'空闲行程不够', Kind.PARTIAL, None, '等空闲行程恢复后再试，或在「足迹自动补满」里开启其他补法'),
+    (r'任务列表没读清', _U, None, '在游戏内打开城中漫游核对任务列表，需要时手动完成任务补足足迹'),
+    (r'没有允许的补法', Kind.PARTIAL, None, '在「足迹自动补满」里开启其他补法，或手动完成任务补足足迹'),
+    (r'足迹或任务进度没有变化', _S, None, '在游戏内打开城中漫游查看任务进度，需要时手动领取或补足'),
+    (r'足迹总数未读清', _U, None, '在游戏内打开城中漫游核对当前足迹，需要时手动领取或补足'),
+    (r'未选好历练目标|历练倍率无效', _N, None, SETTINGS),
+    (r'未打开「允许消耗精力领奖」', _N, None, '到「自动历练」的设置里打开「允许消耗精力领奖」，再启动'),
+    (r'历练精力预算不够', _N, None, MORE_BUDGET),
+    (r'扣除后低于预留精力', _N, None, LESS_RESERVE),
+    (r'有结果待核验，没有补|足迹有待核验记录|足迹本轮结果未确认，没有补|历练本轮结果未确认，不再补做', _N, None, PENDING_ACTION),
+    (r'没有找到这个任务|任务未完成|本轮已停止|历练已停止|未开始历练', _S, None, ''),
+))
+_TOPUP = re.compile(r'还差 (?P<gap>\d+) 足迹，(?P<what>刷狼人|打旅馆|速清空闲行程|补做历练|足迹补满)没做成：(?P<rest>.+)', re.S)
+_TOPUP_TAIL = re.compile(r'；(?:[^；]*，)?初始 \d+，足迹 \d+.*$', re.S)
+_KIND_PREFIX = re.compile(r'(?:' + '|'.join(re.escape(kind.value) for kind in Kind) + r')：')
 EXCEPTION = re.compile(r'^\s*(?P<name>[A-Za-z_][A-Za-z0-9_.]*)\s*:\s(?P<text>.*)$', re.S)
 _TYPES = {
     'WindowTemporarilyBlocked': (Kind.FOCUS, '窗口被遮挡或不在前台', ''),
@@ -791,8 +809,8 @@ _TYPES = {
 }
 
 
-def _match(text) -> Cause | None:
-    for pattern, kind, reason, action in KNOWN:
+def _match(text, patterns=KNOWN) -> Cause | None:
+    for pattern, kind, reason, action in patterns:
         found = pattern.fullmatch(text)
         if found is None:
             continue
@@ -803,6 +821,27 @@ def _match(text) -> Cause | None:
         return Cause(kind, (reason or text).format(**groups) if reason else text, groups.get('step', ''), action,
                      counts.format(**groups) if counts else '')
     return None
+
+
+def _topup_cause(text) -> Cause | None:
+    if not text.startswith('还差 '):
+        return None
+    body = _TOPUP_TAIL.sub('', text)
+    found = _TOPUP.fullmatch(body)
+    if found is None:
+        return None
+    gap, what, rest = found['gap'], found['what'], _TAILS.sub('', found['rest'].strip())
+    inner = _match(rest, _TOPUP_REASONS) or known_cause(rest)
+    if inner is None:
+        bare = _KIND_PREFIX.sub('', rest, count=1)
+        if bare != rest:
+            inner = _match(bare, _TOPUP_REASONS) or known_cause(bare)
+            rest = bare
+    if inner is not None:
+        return Cause(Kind.PARTIAL, f'还差 {gap} 足迹，{what}没做成：{inner.reason}', '',
+                     inner.action or _ACTIONS[inner.kind], inner.retries)
+    return Cause(Kind.PARTIAL, f'还差 {gap} 足迹，{what}没做成：{safe_note(rest.partition("；")[0])}', '',
+                 _ACTIONS[Kind.STOPPED])
 
 
 def known_cause(text) -> Cause | None:
@@ -821,12 +860,15 @@ def known_cause(text) -> Cause | None:
     if mode:
         found = known_cause(mode['rest'])
         return found and Cause(found.kind, found.reason, '检查操作模式', found.action, found.retries)
+    topup = _topup_cause(text)
+    if topup:
+        return topup
     whole = _match(text)
     if whole:
         return whole
     for part in re.split(r'[；;\n]+', text):
         part = _TAILS.sub('', part.strip()).removeprefix('初始化停止：')
-        found = (_match(part) or type_cause(part)) if part else None
+        found = (_topup_cause(part) or _match(part) or type_cause(part)) if part else None
         if found:
             return found
     return None

@@ -1,9 +1,10 @@
 """一键日常收尾。每次只补一项，回漫游领取后再决定。"""
 from copy import copy
+import re
 
 from src.daily_flow import consumption_plan as plan, extras, roam_topup as top
 from src.daily_flow.contracts import ModuleStatus
-from src.daily_flow.failure import Kind
+from src.daily_flow.failure import Failure, Kind, safe_note
 from src.daily_flow.modules import energy_refill, hotel_perks, hotel_special, roam_list, street_hunt, training_run as training
 from src.daily_flow.roam_topup import ENERGY, HOTEL, IDLE, WOLF, LABELS, TARGET_POINTS
 from src.daily_flow.window_retry import INTERRUPTIONS
@@ -17,6 +18,20 @@ OVERRIDES = {
 }
 ACTIONS = {WOLF: '抓一个狼人', HOTEL: '打一次旅馆', IDLE: '速清一次空闲行程', ENERGY: '补做历练'}
 DONE = {WOLF: '抓了一个狼人', HOTEL: '打了一次旅馆', IDLE: '速清了一次', ENERGY: '完成了历练'}
+FAILED = {WOLF: '刷狼人', HOTEL: '打旅馆', IDLE: '速清空闲行程', ENERGY: '补做历练'}
+_GAP_CLAUSE = re.compile(r'还差 \d+ 足迹，[^；;]*?(?:已查到末尾|未确认剩余列表)(?:[，；]|$)')
+_DUP_GAP = re.compile(r'，距 100 档还差 \d+')
+
+
+def _update_roam_note(report, gap, failed_key, reason, advice=''):
+    roam = next((m for m in reversed(report.modules) if m.module_id == 'roam'), None)
+    if roam is None or roam.status is not ModuleStatus.PARTIAL:
+        return
+    subject = FAILED.get(failed_key, '足迹补满')
+    head = f'还差 {gap} 足迹，{subject}没做成：{reason}'
+    tail = _DUP_GAP.sub('', _GAP_CLAUSE.sub('', roam.note or '', count=1), count=1).strip('，； ')
+    roam.note = f'{head}；{tail}' if tail else head
+    roam.child_suggestion = advice
 
 
 def training_config(config, missing):
@@ -62,6 +77,7 @@ class Topup:
         self.list_failed = False
         self.last = None
         self.before = None
+        self.last_advice = ''
         hotel = extras.task_of(daily, LABELS[HOTEL])
         previous = getattr(hotel, 'outcome', None)
         self.hotel_played = previous is not None and previous.kind in (Kind.FINISHED, Kind.VERIFIED)
@@ -150,6 +166,14 @@ class Topup:
                 return None, reason
         return settings, ''
 
+    def _task_why(self, task, fallback):
+        ended = getattr(task, 'outcome', None)
+        if isinstance(ended, Failure) and ended.reason:
+            self.last_advice = '' if ended.quiet else ended.suggestion()
+            return safe_note(ended.reason)
+        self.last_advice = ''
+        return fallback
+
     def extra(self, report, key, settings):
         daily = self.daily
         task = extras.task_of(daily, LABELS[key])
@@ -183,12 +207,12 @@ class Topup:
         stop = self.blocked(report)
         if not onward or stop:
             report.round_stopped = True
-            return stop if stop and onward else result.note or '本轮已停止'
+            return stop if stop and onward else self._task_why(task, result.note or '本轮已停止')
         completed = result.status is ModuleStatus.COMPLETED
         extras.go_home(daily, completed)
         report.returned_home = True
         if not completed:
-            return result.note or '任务未完成'
+            return self._task_why(task, result.note or '任务未完成')
         if key == IDLE and '消耗 0 点空闲行程' in task.outcome.reason:
             shared = daily.shared_budget
             return (shared and shared.idle_trip.last_block) or '空闲行程不够'
@@ -208,14 +232,14 @@ class Topup:
             return
         if start is not None and start >= TARGET_POINTS:
             return
-        done, reason = [], ''
+        done, reason, failed, advice = [], '', None, ''
         for key in OVERRIDES:
             if extras.TASKS[LABELS[key]] in daily._started_extras:
                 self.tried.add(key)
         self.hotel_played |= HOTEL in self.tried
         while self.total is not None and self.total < TARGET_POINTS:
             if stop := self.blocked(report):
-                reason = stop
+                reason, failed, advice = stop, None, ''
                 break
             ways = (self.allowed & top.allowed(daily.config)) - self.tried
             if self.hotel_played and HOTEL in self.steps:
@@ -227,13 +251,14 @@ class Topup:
             self.tried.add(key)
             settings, why = self.prepare(step)
             if why:
-                reason = why
+                reason, failed, advice = why, key, ''
                 if why == '上笔消费待核验':
                     break
                 continue
             self.before = self.total
             daily.info_set('当前模块', f'足迹还差 {TARGET_POINTS-self.before}，{ACTIONS[key]}')
             self.last = key
+            self.last_advice = ''
             try:
                 daily.check_runtime()
                 if key == ENERGY:
@@ -244,22 +269,25 @@ class Topup:
             except RuntimeError:
                 report.round_stopped = True
                 report.returned_home = report.returned_menu = False
-                reason = '未确认返回主界面'
+                reason, failed, advice = '未确认返回主界面', key, ''
                 break
             if stop := self.blocked(report):
                 reason = why or stop
+                failed = key
+                advice = self.last_advice if why else ''
                 break
             if why:
-                reason = why
+                reason, failed, advice = why, key, self.last_advice
                 continue
             daily.claim_again(self.config, report, topup=self, roam_only=True)
             if self.total is None or self.blocked(report):
-                reason = self.blocked(report) or '足迹总数未读清'
+                reason, failed, advice = self.blocked(report) or '足迹总数未读清', None, ''
                 break
             if self.total <= self.before or self.steps.get(key) == step:
-                reason = '足迹或任务进度没有变化'
+                reason, failed, advice = '足迹或任务进度没有变化', key, ''
                 break
             done.append(DONE[key])
+            reason, failed, advice = '', None, ''
         if self.total is None:
             text = reason or '足迹总数未读清'
         else:
@@ -267,7 +295,10 @@ class Topup:
             if done:
                 parts.append('、'.join(done))
             if self.total < TARGET_POINTS:
-                parts.extend((f'还差 {TARGET_POINTS-self.total}', reason or '没有允许的补法'))
+                why = reason or '没有允许的补法'
+                detail = f'{FAILED[failed]}没做成：{why}' if failed else why
+                parts.extend((f'还差 {TARGET_POINTS-self.total}', detail))
+                _update_roam_note(report, TARGET_POINTS-self.total, failed, why, advice)
             text = '，'.join(parts)
         report.notes.append('足迹补满：' + text)
         daily.info_set('结果 · 足迹补满', text)

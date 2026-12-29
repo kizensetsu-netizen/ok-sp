@@ -281,7 +281,8 @@ def module_failure(report: 'DailyReport', module: ModuleResult) -> Failure:
         return made(stop[0], stop[1])
     if cause is not None:
         step = f'{title}（{cause.step}）' if cause.step else title
-        return made(cause.kind, cause.reason, cause.action, step, retries='；'.join(filter(None, (cause.retries, retries))))
+        action = getattr(module, 'child_suggestion', '') or cause.action
+        return made(cause.kind, cause.reason, action, step, retries='；'.join(filter(None, (cause.retries, retries))))
     if not note.strip() or safe_note(note).startswith('运行异常（') or _BARE_ERROR.fullmatch(
             note.split('，')[0].strip()):
         return made(Kind.UNKNOWN, display_reason(module) if note.strip() else '没有给出原因')
