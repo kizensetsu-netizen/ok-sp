@@ -24,7 +24,7 @@ except ImportError:
     np = None
 from src.daily_flow.contracts import ModuleStatus
 from src.daily_flow.daily_plan import TIERS
-from src.daily_flow.journal import ARCHIVE_DIR_NAME, ActionJournal
+from src.daily_flow.journal import ARCHIVE_DIR_NAME, ActionJournal, PendingArchiveError, archive_checked_record
 from src.daily_flow.modules import pc_ui, roam
 from src.daily_flow.modules.detective import DetectiveModule
 from src.daily_flow.modules.reward_cycle import Counts
@@ -251,7 +251,7 @@ def stop_types():
     return names['FinishedException'], names['TaskDisabledException']
 
 
-def play(game, folder, now=lambda: NOW, **config):
+def play(game, folder, now=lambda: NOW, *, fail_unchecked=False, **config):
     """从真的一键日常入口跑一轮，只开足迹。返回日报。"""
     task = entry_class()()
     task.config = dict(task.default_config)
@@ -263,12 +263,22 @@ def play(game, folder, now=lambda: NOW, **config):
     task.wait_window_ready = lambda *_: game.recovers
     clock = Mock(wraps=datetime)
     clock.now.side_effect = lambda *_: now()
-    entry = {'ActionJournal': lambda: ActionJournal(folder / 'daily-pending.json', folder / 'estate-pending.txt'),
+    journal = ActionJournal(folder / 'daily-pending.json', folder / 'estate-pending.txt')
+
+    def archive(*args, **kwargs):
+        # 原核对用例要求逐字节保留无结论的记录，模拟仅未核对归档写入失败。
+        # 核对有依据时走真实归档。新一轮用例允许两种归档。
+        if fail_unchecked and kwargs.get('status') == '已归档，结果未核对':
+            raise PendingArchiveError('未核对归档写入失败')
+        return archive_checked_record(*args, **kwargs)
+
+    entry = {'ActionJournal': lambda: journal,
              'load_local_profiles': lambda: {k: Profile(execution_scope=PC) for k in ('reputation', 'achievement', 'roam', 'detective')}}
     errors = ModuleType('ok.task.exceptions')
     errors.FinishedException, errors.TaskDisabledException = stop_types()
     INTERRUPTIONS.clear()
-    with patch.dict(type(task).run.__globals__, entry), \
+    with patch('src.daily_flow.journal.archive_checked_record', archive), \
+            patch.dict(type(task).run.__globals__, entry), \
             swapped({errors.__name__: errors}), patch.object(roam, 'datetime', clock, create=True), \
             patch('src.daily_flow.journal._now', lambda: now().isoformat(timespec='seconds')), \
             patch('src.daily_flow.daily_checkpoint_runtime.DEFAULT_CHECKPOINT_PATH', folder.parent / 'resume.json'), \
@@ -353,7 +363,7 @@ class DriverCases:
         self.assertEqual(game.claims, 0)
         self.assertEqual(game.sent, [ESC, 'roam_entry', ESC, ESC] if opened else [])
         self.assertIn(reason, '\n'.join(report.notes))
-        self.assertIn('记录保留', '\n'.join(report.notes))
+        self.assertIn('足迹旧记录没有自动核对', '\n'.join(report.notes))
 
     def test_claimed_after_restart_is_settled_without_another_click(self):
         game, raw = self.leave()
@@ -443,12 +453,12 @@ class DriverCases:
     def test_unreadable_page_is_left_and_the_other_items_go_on(self):
         game, raw = self.leave()
         game.unreadable = True
-        self.kept_and_went_on(self.play(game, 侦探行令=True), game, raw)
+        self.kept_and_went_on(self.play(game, fail_unchecked=True, 侦探行令=True), game, raw)
 
     def test_unreadable_training_tab_is_left_too(self):
         game, raw = self.leave()
         game.landing, game.unreadable = TODO_TRAINING, True
-        self.kept_and_went_on(self.play(game, 侦探行令=True), game, raw)
+        self.kept_and_went_on(self.play(game, fail_unchecked=True, 侦探行令=True), game, raw)
 
     def test_header_seen_through_the_world_or_menu_is_not_a_page_to_leave(self):
         reader = roam.LeaveReader('roam')
@@ -462,7 +472,7 @@ class DriverCases:
             if game.page == ROAM:
                 game.total = 60 + count % 2
         game.on_shot = flicker
-        self.kept_and_went_on(self.play(game, 侦探行令=True), game, raw)
+        self.kept_and_went_on(self.play(game, fail_unchecked=True, 侦探行令=True), game, raw)
 
     def test_unreadable_page_under_a_popup_gets_no_blind_key(self):
         game, raw = self.leave()
@@ -487,12 +497,12 @@ class DriverCases:
         # 第 3 次按键：从漫游页退出。第一段等 52 张，收尾再看几张，都还没生效。
         game, raw = self.leave()
         game.late = {3: 80}
-        self.kept_and_went_on(self.play(game, 侦探行令=True), game, raw)
+        self.kept_and_went_on(self.play(game, fail_unchecked=True, 侦探行令=True), game, raw)
 
     def test_late_esc_from_the_menu_is_not_sent_again(self):
         game, raw = self.leave()
         game.late = {4: 80}
-        self.kept_and_went_on(self.play(game, 侦探行令=True), game, raw)
+        self.kept_and_went_on(self.play(game, fail_unchecked=True, 侦探行令=True), game, raw)
 
     def test_late_esc_that_never_lands_stops(self):
         for press in (3, 4):
@@ -506,14 +516,14 @@ class DriverCases:
         # 打开菜单的 Esc 晚到：等待期间一直是大世界，不能当作已经退回。
         game, raw = self.leave()
         game.late = {1: 80}
-        report = self.play(game, 侦探行令=True)
+        report = self.play(game, fail_unchecked=True, 侦探行令=True)
         self.assertEqual(self.path.read_bytes(), raw)
         self.assertEqual(game.sent, [ESC, ESC, ESC, 'pass_entry'])   # 晚到的打开菜单，退回，再由行令打开
         self.assertIn('已退回大世界', '\n'.join(report.notes))
         self.path.unlink()
         game, raw = self.leave()
         game.late = {1: 9999}
-        self.stopped(self.play(game, 侦探行令=True), game, raw, [ESC])
+        self.stopped(self.play(game, fail_unchecked=True, 侦探行令=True), game, raw, [ESC])
 
     def test_one_stray_frame_does_not_count_as_the_esc_landing(self):
         game, raw = self.leave()
@@ -537,7 +547,7 @@ class DriverCases:
         game, raw = self.leave()
         game.page, game.late = ROAM, {2: 50}
         game.on_shot = lambda shot: setattr(game, 'total', 60 + (shot % 2 if shot < 39 else 0))
-        report = self.play(game, 侦探行令=True)
+        report = self.play(game, fail_unchecked=True, 侦探行令=True)
         self.assertEqual((self.path.read_bytes(), self.archived()), (raw, []))
         self.assertEqual(game.sent, [ESC, ESC, ESC, 'pass_entry'])
         self.assertIn('已退回大世界', '\n'.join(report.notes))
@@ -552,7 +562,7 @@ class DriverCases:
                     if game.sent.count(ESC) == 2:
                         game.entry = entry
                 game.on_click = hide
-                self.kept_and_went_on(self.play(game, 侦探行令=True), game, raw)
+                self.kept_and_went_on(self.play(game, fail_unchecked=True, 侦探行令=True), game, raw)
                 self.path.unlink()
 
     def test_focus_lost_before_any_key_skips_only_this_item(self):
@@ -564,7 +574,7 @@ class DriverCases:
                 lost.append(1)
                 raise lost_focus()
         game.on_check = lose
-        report = self.play(game, 侦探行令=True)
+        report = self.play(game, fail_unchecked=True, 侦探行令=True)
         self.assertEqual((game.sent, self.path.read_bytes()), ([], raw))
         self.assertIn('没有按键', '\n'.join(report.notes))
         self.assertNotIn('核对中途停止', '\n'.join(report.notes))
@@ -602,7 +612,7 @@ class DriverCases:
                     if shot == 3:
                         raise OSError('松开按键失败')
                 game.on_shot = fail
-                report = self.play(game, 侦探行令=True)
+                report = self.play(game, fail_unchecked=True, 侦探行令=True)
                 self.assertEqual((game.sent, self.path.read_bytes()), (sent, raw))
                 self.assertEqual('核对中途停止' in '\n'.join(report.notes), not sent)
                 self.path.unlink()
@@ -652,7 +662,7 @@ class DriverCases:
                         lost.append(1)
                         raise blocked('窗口被遮挡')
                 game.on_shot = lose
-                report = self.play(game, 侦探行令=True)
+                report = self.play(game, fail_unchecked=True, 侦探行令=True)
                 if recovers:
                     self.kept_and_went_on(report, game, raw)
                 else:
@@ -662,7 +672,7 @@ class DriverCases:
     def test_start_page_not_recognised_is_only_skipped_as_before(self):
         game, raw = self.leave()
         game.page = 'elsewhere'
-        report = self.play(game, 侦探行令=True)
+        report = self.play(game, fail_unchecked=True, 侦探行令=True)
         self.assertEqual((game.sent, self.path.read_bytes()), ([], raw))
         self.assertNotIn('核对中途停止', '\n'.join(report.notes))
         self.assertGreater(len(report.modules), 1)
@@ -673,7 +683,7 @@ class DriverCases:
             with self.subTest(number=number):
                 game, raw = self.leave()
                 game.refuse, game.recovers = Refused(number, lost_focus), True
-                report = self.play(game, 侦探行令=True)
+                report = self.play(game, fail_unchecked=True, 侦探行令=True)
                 self.assertEqual(game.refuse.hits, 1)
                 self.went_on(report, game, raw)
                 self.path.unlink()
@@ -742,43 +752,52 @@ class RoamPendingTests(DriverCases, Fixture):
         self.settled(raw, '60 档已领取')
         self.assertEqual(game.claims, 2)    # 100、80 是新到的档位，60 不再点
 
+    def test_new_round_files_yesterdays_record_without_claiming_success(self):
+        game, raw = self.leave()
+        self.now += timedelta(days=1)
+        report = self.play(game)
+        self.settled(raw, '未确认游戏到账')
+        self.assertFalse(report.pending or report.verified_count or game.claims)
+        self.assertIn('roam_entry', game.sent)
+        self.assertIn('不是同一个游戏日', '\n'.join(report.notes))
+
     def test_another_day_or_unclear_hour_opens_nothing(self):
         game, raw = self.leave()
         for when in (NOW + timedelta(days=1), NOW.replace(day=27, hour=5), NOW.replace(day=27, hour=4, minute=30),
                      NOW - timedelta(hours=1), NOW - timedelta(days=1)):
             with self.subTest(when=when):
                 self.now = when
-                self.locked(self.play(game), raw, game, opened=False, reason='不是同一个游戏日')
+                self.locked(self.play(game, fail_unchecked=True), raw, game, opened=False, reason='不是同一个游戏日')
 
     def test_written_day_must_agree_with_the_time_of_the_record(self):
         game, raw = self.leave()
         changed = self.write(RECORD, {**json.loads(raw), 'created_at': '2026-12-25T08:00:00+08:00'})
-        self.locked(self.play(game), changed, game, opened=False, reason='不是同一个游戏日')
+        self.locked(self.play(game, fail_unchecked=True), changed, game, opened=False, reason='不是同一个游戏日')
 
     def test_fewer_points_than_before_keeps_the_record(self):
         game, raw = self.leave(total=75)
         game.total = 65
-        self.locked(self.play(game), raw, game, reason='对不上')
+        self.locked(self.play(game, fail_unchecked=True), raw, game, reason='对不上')
 
     def test_claim_made_in_the_unclear_hour_cannot_be_matched(self):
         self.now = NOW.replace(hour=4, minute=30)
         game, raw = self.leave()
         self.assertIn('游戏日 未确认', json.loads(raw)['expected_effect'])
         self.now = NOW
-        self.locked(self.play(game), raw, game, opened=False)
+        self.locked(self.play(game, fail_unchecked=True), raw, game, opened=False)
 
     def test_reset_while_checking_keeps_the_record(self):
         self.now = NOW.replace(hour=3, minute=59)
         game, raw = self.leave()
         game.on_click = lambda key: setattr(self, 'now', NOW.replace(hour=5))
-        self.locked(self.play(game), raw, game, reason='换了游戏日')
+        self.locked(self.play(game, fail_unchecked=True), raw, game, reason='换了游戏日')
 
     def test_page_already_reset_keeps_the_record_even_if_the_clock_says_same_day(self):
         game, raw = self.leave()
         for total, done in ((0, ()), (40, (20, 40)), (60, (20,)), (60, (40, 60)), (100, ())):
             with self.subTest(total=total, done=done):
                 game = Game(total, done)
-                self.locked(self.play(game), raw, game, reason='对不上')
+                self.locked(self.play(game, fail_unchecked=True), raw, game, reason='对不上')
 
     def test_other_or_unreadable_account_keeps_the_record(self):
         for outcome in (LOST, DROPPED):
@@ -786,7 +805,7 @@ class RoamPendingTests(DriverCases, Fixture):
             for uids in ([OTHER, OTHER], [None, None], [UID, OTHER], [OTHER, UID], [UID, None]):
                 with self.subTest(uids=uids):
                     game.sent, game.uids, game.page = [], list(uids), HOME
-                    self.locked(self.play(game), raw, game, reason='账号不同或没读清')
+                    self.locked(self.play(game, fail_unchecked=True), raw, game, reason='账号不同或没读清')
             self.path.unlink()
 
     def test_missing_or_damaged_salt_is_never_recreated(self):
@@ -795,14 +814,14 @@ class RoamPendingTests(DriverCases, Fixture):
         for change in (lambda: salt.write_bytes(b''), salt.unlink):
             change()
             game.sent, game.page = [], HOME
-            self.locked(self.play(game), raw, game, reason='账号不同或没读清')
+            self.locked(self.play(game, fail_unchecked=True), raw, game, reason='账号不同或没读清')
         self.assertFalse(salt.exists())
 
     def test_account_unread_when_claiming_still_claims_but_is_not_checked_later(self):
         game, raw = self.leave(uid=None)
         self.assertIn('账号 未读到', json.loads(raw)['expected_effect'])
         game.uid = UID
-        self.locked(self.play(game), raw, game, opened=False, reason='没有可核对的')
+        self.locked(self.play(game, fail_unchecked=True), raw, game, opened=False, reason='没有可核对的')
 
     def test_text_engine_failure_does_not_stop_a_normal_claim(self):
         game = Game()
@@ -821,7 +840,7 @@ class RoamPendingTests(DriverCases, Fixture):
             with self.subTest(effect=effect):
                 changed = self.write(RECORD, {**entry, 'expected_effect': effect})
                 game.sent = []
-                self.locked(self.play(game), changed, game, opened=False)
+                self.locked(self.play(game, fail_unchecked=True), changed, game, opened=False)
 
     def test_task_row_claim_is_not_guessed_from_the_list(self):
         game = Game(40, (20, 40))
@@ -836,7 +855,7 @@ class RoamPendingTests(DriverCases, Fixture):
         raw = self.path.read_bytes()
         self.assertEqual(json.loads(raw)['expected_effect'], '等待界面回执')
         game = Game(60, (20, 40))
-        self.locked(self.play(game), raw, game, opened=False)
+        self.locked(self.play(game, fail_unchecked=True), raw, game, opened=False)
 
     def test_damaged_record_blocks_everything(self):
         self.path.write_bytes(b'{')
@@ -864,7 +883,7 @@ class RoamPendingTests(DriverCases, Fixture):
     def test_only_this_record_is_unlocked(self):
         game, raw = self.leave()
         mail = self.write('daily-pending-mail.json', daily_record(expected_page='reward_mail'))
-        report = self.play(game)
+        report = self.play(game, fail_unchecked=True)
         self.settled(raw, '60 档已领取')
         self.assertEqual((self.dir / 'daily-pending-mail.json').read_bytes(), mail)
         self.assertTrue(report.pending)
@@ -906,7 +925,7 @@ class RoamPendingTests(DriverCases, Fixture):
     def test_no_authorization_or_switched_off_reads_nothing(self):
         game, raw = self.leave()
         for config in ({'自动执行授权': False}, {'城中漫游/足迹': False}):
-            self.play(game, **config)
+            self.play(game, fail_unchecked=True, **config)
             self.assertEqual((game.sent, game.shots, self.path.read_bytes()), ([], 0, raw))
 
     def test_record_holds_no_account_number(self):
@@ -916,7 +935,7 @@ class RoamPendingTests(DriverCases, Fixture):
     def test_text_engine_failure_while_checking_skips_only_this_item(self):
         game, raw = self.leave()
         game.uid_error = lambda: ValueError('识别引擎出错')
-        report = self.play(game, 侦探行令=True)
+        report = self.play(game, fail_unchecked=True, 侦探行令=True)
         self.locked_and_went_on(report, raw, game)
 
     def locked_and_went_on(self, report, raw, game):
@@ -1172,7 +1191,7 @@ class RealDriverTests(RealDriver, DriverCases, Fixture):
                             hits.append(1)
                             return True
                 self.lose = lose
-                report = self.play(game, 侦探行令=True)
+                report = self.play(game, fail_unchecked=True, 侦探行令=True)
                 self.lose = lambda: False
                 if not hits:
                     break

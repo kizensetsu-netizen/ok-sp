@@ -885,14 +885,14 @@ class HandoverTests(Fakes):
         self.assertEqual(report.overall_status, 'completed')
 
         self.play(Game('召回', '协助', start='swallowed'))
-        # 上轮有效旧记录可留档，但它在交接决策时仍是锁，不得跳过独立进页与新证据。
+        # 旧记录在开始前已归档，可以正常交接，仍须核对新画面。
         original = self.own.path.read_bytes()
         self.assertTrue(self.own.has_pending())
         game = Town('召回', '召回')
         report = self.daily(game)
-        self.assertEqual(game.pages, ['world'] + (THERE[1:] + HOMEWARD)*2)
+        self.assertEqual(game.pages, THERE + HOMEWARD)
         self.assertIs(report.modules[1].status, ModuleStatus.SKIPPED_NO_WORK)
-        self.assertEqual(self.options, {'estate': {}, 'estate_assist': {}})
+        self.assertEqual(self.options['estate_assist'], {'start_page': ESTATE})
         self.assertFalse(self.own.path.exists())
         folder = self.own.path.parent / ARCHIVE_DIR_NAME
         result, = folder.glob('*.result.json')

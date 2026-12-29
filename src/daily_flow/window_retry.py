@@ -17,13 +17,23 @@ class WindowRetry:
         self.task = task
         self.count = 0
 
+        self._block = None
+
+    def recovered(self):
+        # 只撤销本次复核对应的遮挡，不能清掉后来发生的失焦或接管。
+        if self._block is not None and self._block is INTERRUPTIONS.block_token:
+            INTERRUPTIONS.clear_block()
+        self._block = None
+
     def clear(self):
+        self.recovered()
         self.count = 0
 
     def pause(self, error):
         if self.count >= 3:
             INTERRUPTIONS.consume_reclaim(getattr(error, 'reclaim', None))
             raise RetryExhausted(f'窗口遮挡或失焦仍未恢复，已复核 3 次：{error}') from error
+        self._block = getattr(error, 'block_token', None)
         self.count += 1
         reclaim = INTERRUPTIONS.consume_reclaim(getattr(error, 'reclaim', None))
         if callable(reclaim):
@@ -34,7 +44,9 @@ class WindowRetry:
     def read(self, capture):
         while True:
             try:
-                return capture()
+                value = capture()
+                self.recovered()  # 同一步骤内仍累计复核次数
+                return value
             except WindowTemporarilyBlocked as blocked:
                 self.pause(blocked)
 
@@ -65,9 +77,13 @@ class InterruptionLog:
         self.clear()
 
     def clear(self):
+        self.hard_stop = None
+        self.clear_block()
+
+    def clear_block(self):
+        self.block_token = None
         self.blocked = None
         self.blocked_point = None  # 被遮挡的客户区坐标，等待恢复时复查
-        self.hard_stop = None
         self.reclaim = None
 
     def consume_reclaim(self, target=None):
@@ -98,6 +114,7 @@ def blocked(message, point=None, *, reclaim=None):
         INTERRUPTIONS.blocked_point = tuple(point)
     INTERRUPTIONS.reclaim = reclaim if callable(reclaim) else None
     error = WindowTemporarilyBlocked(message)
+    error.block_token = INTERRUPTIONS.block_token = object()
     if callable(reclaim):
         error.reclaim = reclaim
     return error

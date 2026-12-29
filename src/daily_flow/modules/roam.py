@@ -63,7 +63,7 @@ class RoamModule(RewardModule):
     def check_pending(self, task, lease, gateway, record, add_note):
         """只核对开跑前留下的一笔礼盒领取：重新打开漫游页，看同一天、同一账号的这一档是已领还是仍可领。"""
         def keep(reason):
-            add_note(f'足迹旧记录没有自动核对：{reason}。记录保留，请人工核对。')
+            add_note(f'足迹旧记录没有自动核对：{reason}。')
             return False
 
         journal = gateway.journal

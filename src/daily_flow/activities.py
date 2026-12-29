@@ -497,6 +497,7 @@ def _play(task, native, lease, journal, mode, player_cls, templates):
             if pending_hand:
                 pending_hand.resume()
             continue
+        window_retry.recovered()
         if not checked:
             if not features.check_size(frame) or any(not features.feature_exists(k) for k in templates):
                 raise RuntimeError('缺少活动识别模板，请完整解压或修复安装后重启助手。')

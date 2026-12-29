@@ -35,7 +35,7 @@ A, B, C = queues.A, queues.B, queues.C
 FORBIDDEN = ('清空日志', '清日志', '删除', '重装', '重新运行', '重跑')
 SECRETS = ('C:\\Users\\Some One\\x', 'UID：12345 6789', '昵称：夜航星', '识别到：亲爱的玩家您好')
 LEAKS = ('Some One', '12345', '6789', '夜航星', '亲爱的')
-CHECK_FIRST = '先在游戏内核对'
+CHECK_FIRST = '不用手动归档，下次运行照常做'
 STUBS = ('src.tasks.BaseSPTask', 'src.tasks.CombatTask', 'src.tasks.HotelTask', 'src.tasks.TrainingTask', 'src.tasks.ActivityTask',
          'src.tasks.StreetHuntTask')
 
@@ -153,23 +153,20 @@ class PendingStartTests(RunCase):
                 self.journal.path.unlink()
                 journal.path.unlink()
 
-    def test_hotel_refresh_pending_blocks_restart_even_after_player_disables_refresh(self):
+    def test_hotel_refresh_pending_archived_even_if_disabled(self):
         refresh = self.journal.for_module('hotel_refresh')
-        token = refresh.begin(ActionPlan('hotel_refresh', 'refresh', '催化剂选择', '刷新',
-                                         '核对入住招待券 200 → 180', mutating=True))
-        refresh.mark_uncertain(token, '付费刷新次数或扣费未核验')
-        before = refresh.path.read_bytes()
         for enabled in (True, False):
             with self.subTest(enabled):
+                token = refresh.begin(ActionPlan('hotel_refresh', 'refresh', '催化剂选择', '刷新',
+                                                 '核对入住招待券 200 → 180', mutating=True))
+                refresh.mark_uncertain(token, '付费刷新次数或扣费未核验')
                 task = self.make('HotelTask', **{'自动刷新三选一': enabled})
                 self.bind(task, NS(hwnd_window=self.window), NS())
-                task.executor.interaction.foreground_input = lambda: self.fail('旧刷新待核时不得取得输入驱动')
-                line = self.finish(task, PendingOperationError)
-                self.assertIn('未提交', line)
-                self.assertEqual(self.shown[-1].record, refresh.path.name)
-                self.assertEqual(refresh.path.read_bytes(), before)
-        self.journal.for_module('training').assert_clear()
-        self.journal.for_module('mail').assert_clear()
+                with patch.object(task, 'run_flow', return_value='已结束') as flow:
+                    self.finish(task)
+                    flow.assert_called_once()
+                self.assertFalse(refresh.path.exists())
+                self.assertIn('旅馆三选一刷新', task.info['上轮记录'])
 
     def test_two_other_records_do_not_pick_one_for_the_player(self):
         run = stop_outcome.Run.begin(self.journal)
@@ -313,7 +310,7 @@ class CombatTests(RunCase):
         line = self.finish_late(task)
         self.assertIn('｜运行停止：被运行期间出现的「日常操作记录（mail:mail_all）」拦下，没有继续操作', line)
         self.assertNotIn('未提交', line)
-        self.assertIn(CHECK_FIRST, line)
+        self.assertIn('先在游戏内核对', line)
         self.assertTrue(self.shown[-1].prompted)  # 详情放进 #143 的提示
         self.assertEqual(self.shown[-1].record, 'daily-pending.json')
         line = self.finish_late(task)  # 记录仍在：这次在启动时就被拦下
@@ -1144,8 +1141,10 @@ class VineTests(RunCase):
         self.assertIn('红藤秘弈 · 结算领奖｜已提交待核验：', line)
         self.assertTrue(self.shown[-1].prompted)
         self.assertIn(CHECK_FIRST, line)
-        line = self.claim([before]*4, PendingOperationError)
-        self.assertIn('｜未提交：已有操作尚未核验', line)
+        old = self.journal.for_module('vine').path.read_bytes()
+        line = self.claim([before]*4 + [after]*2)
+        self.assertIn('红藤秘弈 · 本轮结束｜已核验：', line)
+        self.assertIn(old, [p.read_bytes() for p in (self.journal.path.parent / 'pending-archive').glob('*.json')])
 
     def test_reward_click_interrupted_is_unclear_even_without_a_record(self):
         before, _ = self.ready(True)
@@ -1195,9 +1194,9 @@ class VineTests(RunCase):
                              [before]*4 + [None]*30, 领取次数=1, **{vine_shop.OPTION: True})
         self.assertIn('结算领奖｜已提交待核验：', line)
         advice = line.partition('｜建议：')[2]
-        self.assertTrue(advice.startswith('先核对「局内商店」：先在本局商店核对'), advice)
+        self.assertTrue(advice.startswith('先核对「局内商店」：看一眼库存和线索就行'), advice)
         self.assertIn('再核对「结算领奖」：', advice)
-        self.assertIn('核对前不要重复领取', advice)
+        self.assertIn('不用手动归档', advice)
 
     def test_shop_doubt_and_another_tasks_record_are_both_named(self):
         def click(key, point, guard):
@@ -1208,7 +1207,7 @@ class VineTests(RunCase):
         line = self.shop(self.buy, error=vine_shop.VineShopUncertain)
         self.assertIn('局内商店｜提交结果不明：', line)
         self.assertIn('「地产领取记录（estate-pending.txt）」', line)
-        self.assertIn('先在本局商店核对', line)
+        self.assertIn('助手开下一局就恢复', line)
 
     def new_game(self, error=None, last='已到最后一个挑战角色，不重复循环'):
         """买入结果不明后在同一次运行里开新局：真实流程把旧记录留档。"""

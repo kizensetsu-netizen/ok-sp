@@ -154,6 +154,17 @@ class ResourceBudget:
         self._balance = None
         return self._record(token, 'verified_charge')
 
+    def assume_spent(self, token):
+        """本轮已留档，按整笔占用额度，不推算余额或声称到账。"""
+        if not self.pending or self.pending != token:
+            return False
+        self._balance = None
+        return self._record(token, 'unverified_charge')
+
+    @property
+    def unverified(self):
+        return sum(cost for cost, _, evidence in self._entries.values() if evidence == 'unverified_charge')
+
     def _record(self, token, evidence):
         cost, before, _ = self._entries[token]
         self._entries[token] = (cost, before, evidence)
@@ -179,7 +190,9 @@ class ResourceBudget:
             token, cost, before, after = entry
             if not budget.begin(token, cost, balance=before, authorized=cost):
                 raise ValueError('共享预算明细重复、超限或尚未核验')
-            if after == 'verified_charge':
+            if after == 'unverified_charge':
+                budget.assume_spent(token)
+            elif after == 'verified_charge':
                 budget.confirm_charge(token, cost, verified=True)
             elif after is not None and not budget.confirm(token, balance=after, verified=True):
                 raise ValueError('共享预算余额变化与消耗不符')
@@ -252,7 +265,10 @@ class SharedBudget:
 
     def summary(self):
         for name, account in (('精力', self.energy), ('空闲行程', self.idle_trip)):
-            note = f'{name}已核验消耗 {account.spent}，剩余额度 {account.remaining}，预留 {account.reserve}'
+            note = f'{name}已核验消耗 {account.spent - account.unverified}'
+            if account.unverified:
+                note += f'，另有 {account.unverified} 未核对，按已花费计算'
+            note += f'，剩余额度 {account.remaining}，预留 {account.reserve}'
             if account.pending or account.journal_locked:
                 note += '，有待核验消费，剩余额度已锁定'
             elif account.last_block:

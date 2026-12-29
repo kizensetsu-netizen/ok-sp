@@ -149,7 +149,7 @@ class DailyHandoffTests(unittest.TestCase):
         self.store = CheckpointStore(root/'daily-resume.json')
         self.journal = lambda *a, **k: ActionJournal(root/'pending.json', root/'estate.txt')
 
-    def play(self, key, cafe, *, limit=20, reserve=0, shared=True, stopped=False, **config):
+    def play(self, key, cafe, *, limit=20, reserve=0, shared=True, stopped=False, two=False, **config):
         """跑一遍一键日常：只勾 key 和后面的一个替身任务。返回（报告，后面那个有没有跑，最后有没有补领）。"""
         from src.tasks import ActivityTask as tasks, DailyUnifiedTask as module
         from src.daily_flow.modules import go_home
@@ -173,6 +173,12 @@ class DailyHandoffTests(unittest.TestCase):
         daily.config = {**daily.default_config, key: True, LATER: True, '保存执行报告': False, reward_budget.ENABLED: shared,
                         reward_budget.TRIP_LIMIT: limit, reward_budget.TRIP_RESERVE: reserve}
         cafe.executor.onetime_tasks = [extra, later]
+        self.followups = ran
+        if two:
+            class StreetHuntTask(BountyTask):
+                pass
+            daily.config['自动刷狼人'] = True
+            cafe.executor.onetime_tasks.append(StreetHuntTask())
         for task in (extra, daily):
             task.next_frame, task.sleep, task.ocr = cafe.next_frame, cafe.sleep, cafe.label
         daily.main_page = lambda frame, *_: {'world': go_home.HOME, 'menu': go_home.MENU}.get(cafe.page)
@@ -282,6 +288,11 @@ class DailyHandoffTests(unittest.TestCase):
 
         def capture():
             nonlocal checks
+            if getattr(self, 'shop', False) and game.screen is self.pages[0] and not hasattr(self, 'original'):
+                record = self.journal().for_module('vine_shop')
+                token = record.begin(ActionPlan('vine', 'shop_upgrade', 'shop', 'vine_upgrade', '核对', mutating=True))
+                record.mark_uncertain(token, '未确认')
+                self.original = self.journal().scoped_records()['vine_shop']
             seen[0] = seen[0]+1 if self.late is not None and game.screen is self.late[0] else 0
             if self.late and seen[0] == self.late[1]:
                 game.now += 1e5         # 在这一页到了总时限
@@ -309,6 +320,45 @@ class DailyHandoffTests(unittest.TestCase):
 
     late, then = None, ()
     FREE = Page(*row('30'))
+
+    def test_vine_unclear_settlement_handoff(self):
+        for shop, end, limit, conflict in (
+                (True, received(235), 5, ''), (True, self.FREE, 4, ''),
+                (False, received(240), 5, ''), (True, received(240), 5, ''),
+                (True, received(235), 5, '领取奖励'), (True, self.FREE, 4, '跳过'),
+                (True, received(235), 5, '缺按钮'), (True, received(235), 5, '无反应')):
+            with self.subTest(shop=shop, limit=limit, conflict=conflict, energy=getattr(end, 'energy', None)):
+                self.setUp()
+                self.__dict__.pop('original', None)
+                self.shop = shop
+                self.pages = preview('1/15', '消耗:5'), end
+                cafe = Cafe()
+                words = cafe.words
+                exits = []
+
+                def buttons(*_):
+                    if cafe.page == 'paid':
+                        if conflict == '缺按钮':
+                            return words()[:1]
+                        if conflict in ('领取奖励', '跳过'):
+                            return words() + [(conflict, CLAIM, None)]
+                    return words()
+
+                def click(name, point, guard):
+                    if cafe.page == 'paid':
+                        exits.append(point)
+                        if conflict == '无反应':
+                            return
+                    cafe.click(name, point, guard)
+
+                cafe.words, cafe.native.click_client = buttons, click
+                report, _, _ = self.play(VINE, cafe, limit=limit, two=True)
+                self.assertEqual(exits, [EXIT] if conflict in ('', '无反应') else [])
+                self.assertEqual(self.followups, [] if conflict else ['world', 'world'], self.mine.note)
+                self.assertEqual(cafe.page, 'paid' if conflict else 'world')
+                self.assertEqual(report.overall_status, 'uncertain' if conflict else 'partial')
+                self.assertEqual(self.vine.keys[4:], ['skip_reward' if limit == 4 else 'vine_claim'])
+                self.assertEqual(self.journal().scoped_records(), {'vine_shop': self.original} if shop else {})
 
     def test_vine_ends_at_the_next_settlement_and_hands_over(self):
         ready = preview('1/15', '消耗:5')
@@ -473,10 +523,49 @@ class DailyHandoffTests(unittest.TestCase):
         self.assertIn('未提交', self.mine.note)
         self.assertEqual(cafe.balance, 200)
 
+    def test_paid_page_without_numbers_hands_over_once(self):
+        for key in (COFFEE, IDLE):
+            with self.subTest(key=key):
+                self.setUp()
+                cafe = Cafe()
+                read = cafe.reward
+                cafe.reward = lambda *a, **kw: None if cafe.page == 'paid' else read(*a, **kw)
+                report, ran, again = self.play(key, cafe, two=True, 领取次数=1)
+                self.assertEqual((ran, again, report.overall_status), (True, True, 'partial'), self.mine.note)
+                self.assertEqual((cafe.page, cafe.clicks.count('coffee_claim'), cafe.rounds), ('world', 1, 1))
+                self.assertEqual(self.shared.idle_trip.unverified, 20)
+                self.assertEqual(self.followups, ['world', 'world'])
+
+    def test_paid_layout_conflicting_with_claim_text_stops(self):
+        cafe = Cafe()
+        read = cafe.reward
+        cafe.reward = lambda *a, **kw: None if cafe.page == 'paid' else read(*a, **kw)
+        words = cafe.words
+        cafe.words = lambda *_: words() + ([('领取奖励', CLAIM, None)] if cafe.page == 'paid' else [])
+        report, ran, again = self.play(IDLE, cafe, two=True)
+        self.assertEqual((ran, again, report.pending, cafe.page), (False, False, True, 'paid'))
+        self.assertEqual(cafe.clicks[-1], 'coffee_claim')
+
+    def test_stuck_paid_exit_is_not_retried(self):
+        cafe = Cafe()
+        read, click = cafe.reward, cafe.click
+        cafe.reward = lambda *a, **kw: None if cafe.page == 'paid' else read(*a, **kw)
+        exits = []
+
+        def stuck(name, point, guard):
+            if cafe.page == 'paid':
+                exits.append(point)
+                return
+            click(name, point, guard)
+
+        cafe.native.click_client = stuck
+        report, ran, again = self.play(IDLE, cafe, two=True)
+        self.assertEqual((ran, again, report.pending, exits), (False, False, True, [EXIT]))
+
     def test_missing_receipt_stays_pending(self):
         cafe = Cafe()
         cafe.lost_receipt = True
-        report, ran, claimed = self.play(IDLE, cafe, limit=20)
+        report, ran, claimed = self.play(IDLE, cafe, limit=20, two=True)
         self.assertEqual((self.mine.status, ran, claimed, report.pending), (ModuleStatus.UNCERTAIN, False, False, True))
         self.assertTrue(self.journal().for_module('coffee').has_pending())
         self.assertEqual(cafe.clicks.count('coffee_claim'), 1)

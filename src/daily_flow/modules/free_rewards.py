@@ -60,7 +60,7 @@ class FreeReward(RewardModule):
     def check_pending(self, task, lease, gateway, record, add_note):
         match = self.can_review(gateway.journal, record)
         if not match:
-            add_note(f'{self.title}缺少同一游戏日的账号或领取依据，记录保留，请人工核对。')
+            add_note(f'{self.title}缺少同一游戏日的账号或领取依据，无法核对上次结果。')
             return False
         review = Review(self, match)
         review_task = free_claim.ReviewTask(task, gateway.journal, match)

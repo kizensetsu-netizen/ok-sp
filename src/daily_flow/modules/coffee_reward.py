@@ -127,6 +127,19 @@ def result_view(frame, task, hit):
                 'exit': exit_point, 'layout': kind}
 
 
+def paid_exit(frame, task):
+    """只认已到账布局，不用未读清的金额判断能否退出。"""
+    from src.daily_flow.template_match import Feature, unique_hit
+
+    def hit(name, x, y, r, b, threshold):
+        spec = Feature('sp_auto_' + name, (x/1920, y/1080, r/1920, b/1080))
+        return unique_hit(frame, task.executor.feature_set, spec, threshold)
+
+    view = result_view(frame, task, hit)
+    if view and view['layout'] == 'paid':
+        return view['exit']
+
+
 def _price(frame, task, layout):
     kind, claim, _, _ = layout
     dx = 0 if kind == 'three' else claim[0]-1298

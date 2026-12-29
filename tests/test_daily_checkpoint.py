@@ -131,8 +131,8 @@ class DailyCheckpointTests(unittest.TestCase):
         self.assertEqual(by_id['training'].action, 'recheck_partial')
         self.assertNotIn('training', plan.runnable_module_ids)
 
-    def test_crash_after_claim_before_verify_keeps_pending_lock_even_in_new_round(self):
-        """点击领取后、核验前崩溃：保留实时待核验锁，续跑与新一轮均不得重发或自动清锁。"""
+    def test_crash_after_claim_before_verify_keeps_resume_lock_until_actual_restart(self):
+        """点击领取后、核验前崩溃：保留实时待核验锁，续跑仍锁定，预览新一轮不会写盘。"""
         journal = ActionJournal(self.tmp / 'daily-pending.json', self.tmp / 'estate-pending.txt')
         training_journal = journal.for_module('training')
         training_journal.begin(ActionPlan('training', 'training_reward', 'single', 'training_confirm', '领奖到账', mutating=True))
@@ -161,7 +161,7 @@ class DailyCheckpointTests(unittest.TestCase):
         self.assertNotIn('training', resume_plan.runnable_module_ids)
         self.assertTrue(training_journal.has_pending())  # 绝不清锁或自动归档
 
-        # 即使选「开始新一轮」也不能绕开历史待核验锁
+        # 新一轮允许开跑，预览不动原件
         new_plan = decide_resume(
             cp,
             mode='new_round',
@@ -172,8 +172,8 @@ class DailyCheckpointTests(unittest.TestCase):
             journal=journal,
             current_budget=BudgetSnapshot.disabled(),
         )
-        self.assertIn('training', new_plan.blocked_pending_modules)
-        self.assertNotIn('training', new_plan.runnable_module_ids)
+        self.assertNotIn('training', new_plan.blocked_pending_modules)
+        self.assertIn('training', new_plan.runnable_module_ids + new_plan.blocked_budget_modules)
         self.assertTrue(training_journal.has_pending())
 
     def test_unconfirmed_budget_blocks_spending_while_allowing_free_tasks(self):

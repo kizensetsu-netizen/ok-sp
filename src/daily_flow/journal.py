@@ -91,8 +91,41 @@ class ActionJournal:
     filed = False
     filed_result = None
 
-    def file_unverified(self, lease, previous=None):
-        """仅留档已知的非扣费分项；复用原归档保护，明确结果未核对。"""
+    def file_previous(self, lease, previous=None):
+        """只处理新一轮开始时已存在的快照。专用核对后传回原快照，不能重新选取。"""
+        lease.assert_valid()
+        if self.kind != DAILY or self._writing:
+            return []
+        from src.daily_flow.window_retry import INTERRUPTIONS
+
+        def clear():
+            return (INTERRUPTIONS.hard_stop is None and INTERRUPTIONS.blocked is None
+                    and _exists(self._root) is False and _exists(self.legacy_path) is False
+                    and not self.blocker_paths()
+                    and not any(blocks_all_inputs(r) for r in self.scoped_records().values()))
+
+        filed = []
+        for record in (self.scoped_records() if previous is None else previous).values():
+            if blocks_all_inputs(record) or record.kind == VINE_SHOP:
+                continue
+            try:
+                if not clear():
+                    break
+                archive_checked_record(
+                    record, journal=self, lease=lease, can_release=clear,
+                    basis='重新开始前留存上轮记录，未确认游戏到账',
+                    note='没核对，按已经扣过算。不计入到账或已核验次数，不补领。',
+                    status='已归档，结果未核对')
+            except (OSError, PendingOperationError, PendingArchiveError):
+                break  # 原件或事务保护继续生效，不在本轮重试。
+            filed.append(record)
+        return filed
+
+    def resource_claim(self):
+        return bool(self._written and f"{self.kind}:{self._written.get('action_id')}" in _RESOURCE_CLAIMS)
+
+    def file_unverified(self, lease, previous=None, *, before=None, shared=None):
+        """本轮扣费仅接受返回后、与开始前快照相比唯一新增的本人领奖记录。"""
         from src.daily_flow.window_retry import INTERRUPTIONS
         if (self.auto_file is not True or self.kind not in _SCOPES or self._writing
                 or INTERRUPTIONS.hard_stop is not None or INTERRUPTIONS.blocked is not None):
@@ -104,11 +137,21 @@ class ActionJournal:
                     or _exists(self._root) is not False or _exists(self.legacy_path) is not False
                     or any(blocks_all_inputs(r) for r in self.scoped_records().values())):
                 return False
-            # 这些记录占有原资源/扣费锁。不能把未核对留档当成扣费已经结算。
-            if (record.kind in _ENERGY | _TRIPS | _IN_GAME_SCOPES | {'hotel_perks'}
-                    or record.operation == 'gift:gift_buy'):
-                return False
             written = self._read()
+            account = None
+            if record.kind in _ENERGY | _TRIPS:
+                if (before is None or previous is not None or self.kind in before
+                        or record.operation not in _RESOURCE_CLAIMS):
+                    return False
+                if shared is not None:
+                    account = shared.energy if record.kind in _ENERGY else shared.idle_trip
+                    if not account.pending or account.pending != written.get('token'):
+                        return False
+            elif record.kind in _IN_GAME_SCOPES | {'hotel_perks'} or record.operation == 'gift:gift_buy':
+                return False
+            expected = None if before is None else {**before, self.kind: record}
+            if expected is not None and self.scoped_records() != expected:
+                return False
             # 翻页/选级不是领取；仍交给原专用核对流程，避免迟到的按键造成误操作。
             if record.kind in {'reputation', 'achievement'} and written.get('target_key') in {
                     'rep_entry', 'rep_level', 'menu_back', 'menu_arrow', 'achievement_entry'}:
@@ -124,6 +167,8 @@ class ActionJournal:
                 return (INTERRUPTIONS.hard_stop is None and INTERRUPTIONS.blocked is None
                         and _exists(self._root) is False and _exists(self.legacy_path) is False
                         and not root.blocker_paths() and _snapshot(self.kind, self.path) == record
+                        and (expected is None or root.scoped_records() == expected)
+                        and (account is None or account.pending == written['token'])
                         and not any(blocks_all_inputs(r) for r in root.scoped_records().values()))
 
             filed = archive_checked_record(
@@ -133,6 +178,8 @@ class ActionJournal:
                 status='已归档，结果未核对', can_release=can_release)
         except (OSError, PendingOperationError, PendingArchiveError):
             return False  # 原事务的记录、归档标记或异常保护仍有效。
+        if account is not None and not account.assume_spent(written['token']):
+            return False
         self._written = None
         self.filed = True
         self.filed_result = filed
@@ -476,6 +523,8 @@ class ActionJournal:
 ARCHIVE_DIR_NAME = 'pending-archive'
 _MAX_RECORD_BYTES = 64 * 1024
 _UNREADABLE_STATUS = '记录无法读取'
+_RESOURCE_CLAIMS = {'training:training_reward', 'weekly_review:weekly_reward', 'hotel:hotel_reward',
+                    'coffee:coffee_reward', 'vine:vine_reward', 'street:street_reward'}
 _ENERGY = {'training', 'hotel', 'weekly_review'}
 # 旧版骑术的未决记录仍占用行程，须允许核对和归档。
 _TRIPS = {COFFEE, 'riding', 'vine', 'street'}
@@ -602,6 +651,11 @@ class PendingRecord:
         if self.kind in _SCOPES and not self.archivable:
             return '记录异常，阻止所有新的自动输入。'
         return _KIND_TEXT[self.kind][1]
+
+    @property
+    def restart_note(self):
+        paid = self.kind in _ENERGY | _TRIPS | {'hotel_perks', 'hotel_refresh'} or self.operation == 'gift:gift_buy'
+        return f'上次{_SCOPES[self.kind]}那一笔没看清，已收起来，' + ('按已经扣过算，' if paid else '') + '不计到账。'
 
     def check_hint(self) -> str:
         return _check_text(self.kind, self.operation) + '能确认结果后再归档；不能确认时保留记录。'

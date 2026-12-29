@@ -7,7 +7,6 @@ from src.daily_flow.contracts import ModuleStatus
 from src.daily_flow.failure import Failure, Kind, safe_note
 from src.daily_flow.modules import energy_refill, hotel_perks, hotel_special, roam_list, street_hunt, training_run as training
 from src.daily_flow.roam_topup import ENERGY, HOTEL, IDLE, WOLF, LABELS, TARGET_POINTS
-from src.daily_flow.window_retry import INTERRUPTIONS
 
 OVERRIDES = {
     WOLF: {street_hunt.CLAIMS: 0, street_hunt.LIMIT: 1},
@@ -127,7 +126,7 @@ class Topup:
     def blocked(self, report):
         if 'roam' in report.unconfirmed_modules:
             return '足迹本轮结果未确认，没有补'
-        if extras.stopped(report) or INTERRUPTIONS.blocked:
+        if extras.stopped(report, daily=self.daily):
             return '有结果待核验，没有补' if report.pending and not report.round_stopped else '本轮已停止'
         if self.list_failed:
             return '任务列表没读清'
@@ -199,7 +198,12 @@ class Topup:
         if reason := self.blocked(report):
             return reason
         report.returned_home, report.returned_menu = None, False
-        result, onward = extras.run_one(daily, LABELS[key], task=task)
+        result, onward = extras.run_one(daily, LABELS[key], task=task, report=report)
+        if result.module_id in report.unconfirmed_modules:
+            report.modules.append(result)
+            report.returned_home = True
+            report.finish('partial')
+            return result.note
         if result.status is ModuleStatus.UNCERTAIN:
             report.pending = True
             report.modules.append(result)
@@ -234,7 +238,8 @@ class Topup:
             return
         done, reason, failed, advice = [], '', None, ''
         for key in OVERRIDES:
-            if extras.TASKS[LABELS[key]] in daily._started_extras:
+            if (extras.TASKS[LABELS[key]] in daily._started_extras
+                    or extras.IDS[LABELS[key]] in report.unconfirmed_modules):
                 self.tried.add(key)
         self.hotel_played |= HOTEL in self.tried
         while self.total is not None and self.total < TARGET_POINTS:

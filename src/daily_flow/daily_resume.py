@@ -720,6 +720,8 @@ def decide_resume(
     free_overrides = frozenset(free_override_modules)
 
     if mode == 'new_round':
+        # 全局保护已在上面拦截。新一轮持有租约后先归档分项，失败仍由实际入口拦截。
+        records = ()
         targets = [(mod_id, daily_order.KEYS.get(mod_id, mod_id), 'not_started', None) for mod_id in ordered]
     else:
         preview = preview_resume(

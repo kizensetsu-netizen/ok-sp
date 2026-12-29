@@ -33,7 +33,7 @@ class HomeRun(PageRun):
     NAME, KEY = '退回大世界', 'home'
 
     def __init__(self, task, native, lease, journal, leave=True):
-        """leave：停在结算页时要不要点「退出」。没领的奖励退出后就没了，上一个任务没有正常结束时留给用户处理。"""
+        """leave 为布尔值时允许或禁止退出结算页，传入识别函数时仅点击一次它确认的退出目标。"""
         super().__init__(task, native, lease, journal)
         self.leave, self.exit = leave, None     # exit：结算页上「退出」在哪
 
@@ -44,7 +44,20 @@ class HomeRun(PageRun):
             return page
         # 大世界里右上角的图标偶尔也像叉号，那里左上角是小地图，读不出标题。
         kind = _button(frame)
-        self.exit = leave_button(frame, self.task) if not kind or not self.leave else None
+        if callable(self.leave):
+            # 已提交但金额不明。文字和玩法识别必须同时确认，不走普通结算页的跳过或重试。
+            words = [(text, point) for text, point, _ in _ocr_boxes(frame, self.task, *BUTTONS)]
+            if any('领取' in text or '跳过' in text for text, _ in words):
+                raise RuntimeError(UNCLAIMED)
+            self.exit = self.leave(frame, self.task)
+            exits = [point for text, point in words if text == '退出']
+            again = [point for text, point in words if text == '重新挑战']
+            if self.exit or exits or again:
+                if not self.exit or len(exits) != 1 or len(again) != 1 or exits[0][0] >= again[0][0]:
+                    raise RuntimeError(UNCLAIMED)
+                return RESULT
+        else:
+            self.exit = leave_button(frame, self.task) if not kind or not self.leave else None
         if self.exit:
             return RESULT
         title = _text(frame, self.task, HEADER) if kind else ''
@@ -61,6 +74,12 @@ class HomeRun(PageRun):
                 return
             if here == RESULT and not self.leave:
                 raise RuntimeError(UNCLAIMED)
+            if here == RESULT and callable(self.leave):
+                self.send(lambda: self.click('back', self.exit))
+                self.leave = False
+                here = self.wait(lambda frame: at if (at := self.place(frame)) != RESULT else None,
+                                 LOADING, '没有离开结算页')
+                continue
             step = ((lambda: self.native.send_reward_esc(self.guard)) if here == MENU
                     else lambda: self.click('back', self.exit if here in (RESULT, CAFE) else CORNER))
             here = self.act(step, lambda frame: self.place(frame) == here,

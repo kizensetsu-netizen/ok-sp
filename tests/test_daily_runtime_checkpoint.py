@@ -817,9 +817,7 @@ class DailyRuntimeEndToEndPreviewTests(unittest.TestCase):
                 self.assertEqual(saved.order, ('extra_coffee',))
                 self.assertNotEqual(saved.items[0].state, 'done')
 
-    def test_old_estate_record_remains_in_window_and_summary_after_all_selected_items_finish(self):
-        from src.overview import Overview
-        from src.tasks import DailyUnifiedTask as mod
+    def test_disabled_estate_record_archived_before_selected_items(self):
         from tests.test_daily_extras import Extra, IDLE, HOTEL, ending
         task = self._checkpoint_task()
         task.config.update({'城市地产': False, '邮件': True, IDLE: True, HOTEL: True})
@@ -832,19 +830,9 @@ class DailyRuntimeEndToEndPreviewTests(unittest.TestCase):
         with patch.object(task, 'build_modules', return_value=[mail]):
             task.run()
         self.assertEqual(calls, [IDLE, HOTEL])
-        self.assertIn('结果待核验', task.info['任务结果'])
-        self.assertIn('城市地产', task.info['结论'])
-        result = mod.og.my_app.ready.emit.call_args.args[1]
-        view = Overview()
-        self.addCleanup(view.deleteLater)
-        view.pending_journal = self._journal()
-        view.resume_store = CheckpointStore(self.tmp / 'daily-resume.json')
-        view.show_observation(result)
-        text = view.toPlainText()
-        for part in ('分项待核记录 1 笔', 'estate:income', '只锁定城市地产', IDLE, HOTEL):
-            self.assertIn(part, text)
-        self.assertNotIn('前面停下了', text)
-        self.assertEqual(estate.path.read_bytes(), raw)
+        self.assertIn('完成', task.info['任务结果'])
+        self.assertFalse(estate.path.exists())
+        self.assertIn(raw, [p.read_bytes() for p in (self.tmp / 'pending-archive').glob('*.json')])
 
     def test_first_extra_covers_task_disabled_f10_pending_and_preexisting_pending_protection(self):
         """仅勾选追加任务全场景补齐：开跑前待核保旧断点、TaskDisabledException、F10、待核落盘与待核+中断及 #484 重启防清零。"""
@@ -880,22 +868,19 @@ class DailyRuntimeEndToEndPreviewTests(unittest.TestCase):
         self.enterContext(patch.object(task, 'build_modules', return_value=[]))
         self.enterContext(patch.object(ActivityTask, 'ActionJournal', self._journal))
 
-        # 1. 咖啡和红藤都要花行程。开跑前已有咖啡待核记录，两项都不激活，不覆盖旧断点。
+        # 1. 只选追加任务，先收起旧记录，再按本轮行程额度执行。
         coffee_plan = ActionPlan('coffee', 'coffee_reward', 'result', 'coffee_claim', '咖啡领奖待核', mutating=True)
         pre_journal = self._journal().for_module('coffee')
         pre_journal.begin(coffee_plan)
         pre_pending_bytes = pre_journal.path.read_bytes()
-        with patch.object(ActivityTask, 'run_activity') as play, \
-             patch.object(task, 'claim_again') as claim_mock:
+        with patch.object(ActivityTask, 'run_activity', return_value='到达结算页，未领奖') as play:
             task.run()
-            play.assert_not_called()
-            claim_mock.assert_not_called()
-        self.assertEqual(vine_ran[0], 0)
-        self.assertEqual(path.read_bytes(), seed_bytes)
-        self.assertEqual(pre_journal.path.read_bytes(), pre_pending_bytes)
-        self.assertIn('咖啡工坊领奖有一笔没核清', task.info['结果 · 咖啡工坊'])
-        self.assertIn('咖啡工坊领奖有一笔没核清', task.info['结果 · 红藤秘弈'])
-        pre_journal.path.unlink()
+            play.assert_called_once()
+        self.assertEqual(vine_ran[0], 1)
+        vine_ran[0] = 0
+        self.assertFalse(task.shared_budget.locked)
+        self.assertFalse(pre_journal.path.exists())
+        self.assertIn(pre_pending_bytes, [p.read_bytes() for p in (self.tmp / 'pending-archive').glob('*.json')])
 
         # 2. 取得租约并核验消费 10/40 后抛 TaskDisabledException -> 落盘已用 10/剩 30、stop_reason=task_disabled、不为 done
         def spend_then_disable(*args):
@@ -948,6 +933,20 @@ class DailyRuntimeEndToEndPreviewTests(unittest.TestCase):
         self.assertEqual((cp_f10.budget.idle_trip_used, cp_f10.budget.idle_trip_remaining), (10, 30))
         self.assertEqual(cp_f10.stop_reason, 'f10')
         self.assertNotEqual({i.module_id: i.state for i in cp_f10.items}['extra_coffee'], 'done')
+
+        # 本次提交与预算是同一笔，确认回到大世界后，落盘扣足 20，红藤接着跑。
+        def unclear_charge(t, native, lease, journal, *rest):
+            token = journal.begin(coffee_plan)
+            self.assertTrue(task.shared_budget.idle_trip.begin(token, 20, balance=80, authorized=20))
+            journal.mark_uncertain(token, '没看清')
+            return '领奖结果不明，保留待核验记录'
+
+        with patch.object(ActivityTask, 'run_activity', side_effect=unclear_charge), patch.object(task, 'claim_again'):
+            task.run()
+        saved = CheckpointStore(path).load()
+        self.assertEqual((vine_ran[0], saved.budget.idle_trip_used, saved.budget.idle_trip_remaining), (1, 20, 20))
+        self.assertFalse(saved.budget.locked or self._journal().scoped_records())
+        vine_ran[0] = 0
 
         # 4. 取得租约并核验消费 10/40 后写入真实待核记录（正常返回 UNCERTAIN）-> 锁预算、记 pending_locked、保留待核文件、禁后续追加与补领
         def spend_then_pending(t, native, lease, journal, *rest):

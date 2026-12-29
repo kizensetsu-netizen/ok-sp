@@ -44,6 +44,7 @@ class ExtraTests(unittest.TestCase):
         INTERRUPTIONS.clear()
         self.addCleanup(INTERRUPTIONS.clear)
         self.log, self.away, self.leaves = [], 0, []
+        self.real_go_home = extras.go_home
         self.enterContext(patch.object(extras, 'go_home', self.go_home))
         self.report = DailyReport.create().finish('completed')
         self.report.modules.append(ModuleResult('mail', ModuleStatus.COMPLETED, '邮件', EvidenceLevel.LIVE_VERIFIED))
@@ -78,6 +79,85 @@ class ExtraTests(unittest.TestCase):
         self.assertIs(self.tasks[HOTEL].seen, daily)        # 跑的时候知道自己在日常里，不单独弹窗
         self.assertIsNone(self.tasks[HOTEL].within)
 
+    def test_recovered_window_allows_later_extra(self):
+        from src.daily_flow.window_retry import WindowRetry, blocked
+        def recover(task):
+            def capture():
+                if not retry.count:
+                    raise blocked('失焦', (20, 30))
+                return ending(Kind.VERIFIED)
+            retry = WindowRetry(MagicMock())
+            task.outcome = retry.read(capture)
+            self.assertEqual(retry.count, 1)
+
+        self.assertTrue(extras.run(self.daily(**{COFFEE: recover}), self.report, [COFFEE, VINE]))
+        self.assertIn(VINE, self.log)
+        self.assertFalse(extras.stopped(self.report))
+        self.assertIsNone(INTERRUPTIONS.blocked_point)
+
+    @unittest.skipUnless(HAS_OK, '需要 OK 和 numpy')
+    def test_home_confirmed_after_interrupted_esc_continues_extras(self):
+        from src.daily_flow.modules.go_home import HOME, MENU, HomeRun
+        from src.daily_flow.window_retry import blocked, hard_stop, wait_until_ready
+
+        for state in ('恢复', '持续失焦', 'F10', '再次遮挡'):
+            with self.subTest(state=state):
+                INTERRUPTIONS.clear()
+                self.log.clear()
+                report = DailyReport.create().finish('completed')
+                daily = self.daily(**{COFFEE: ending(Kind.UNCLEAR)})
+                daily.sleep = MagicMock()
+                daily.main_page = lambda frame, mode: frame
+                daily.executor.interaction = MagicMock()
+                native = daily.executor.interaction.foreground_input.return_value
+
+                def interrupted(guard):
+                    raise blocked('所选窗口不在前台')
+
+                def probe():
+                    if now[0] == 1:
+                        if state == 'F10':
+                            hard_stop('F10')
+                        elif state == '再次遮挡':
+                            blocked('新遮挡')
+                    return '失焦' if state == '持续失焦' else None
+
+                now = [0.]
+                def wait(lease, gateway):
+                    return wait_until_ready(probe, check=lease.assert_valid, clock=lambda: now[0],
+                                            sleep=lambda delay: now.__setitem__(0, now[0]+delay), timeout=3)
+
+                daily.wait_window_ready = wait
+                native.send_reward_esc.side_effect = interrupted
+                pages = [HOME, HOME, MENU, MENU, HOME, HOME, HOME, HOME, HOME, HOME]
+                with patch.object(extras, 'go_home', self.real_go_home), \
+                        patch.object(HomeRun, 'frame', side_effect=pages), \
+                        patch('src.daily_flow.page_run.loading_percent', return_value=None):
+                    self.assertEqual(extras.run(daily, report, [COFFEE, VINE]), state == '恢复')
+                native.send_reward_esc.assert_called_once()
+                self.assertGreaterEqual(now[0], 2)
+                self.assertEqual(self.log, [COFFEE, VINE] if state == '恢复' else [COFFEE])
+                if state == '恢复':
+                    self.assertEqual(report.overall_status, 'partial')
+                    self.assertIsNone(INTERRUPTIONS.blocked)
+                elif state == 'F10':
+                    self.assertEqual(INTERRUPTIONS.hard_stop, 'F10')
+                elif state == '再次遮挡':
+                    self.assertEqual(INTERRUPTIONS.blocked, '新遮挡')
+
+    def test_manual_retry_only_resolves_its_own_block(self):
+        from src.daily_flow.window_retry import WindowRetry, blocked, hard_stop
+        retry = WindowRetry(MagicMock())
+        retry.pause(blocked('失焦'))
+        retry.clear()
+        self.assertFalse(extras.stopped(self.report))
+        retry.pause(blocked('失焦'))
+        blocked('失焦', (30, 40))
+        hard_stop('F10')
+        retry.clear()
+        self.assertEqual(INTERRUPTIONS.blocked_point, (30, 40))
+        self.assertEqual(INTERRUPTIONS.hard_stop, 'F10')
+
     def test_one_that_could_not_finish_does_not_hold_up_the_next(self):
         def broken(task):
             task.outcome = ending(Kind.UNRECOGNIZED, '没有认出旅馆大厅')
@@ -97,7 +177,6 @@ class ExtraTests(unittest.TestCase):
             task.outcome = ending(Kind.TAKEOVER, '已按 F10 停止')
             raise RuntimeError('已按 F10 停止')
         for name, end in (('F10', manual), ('结果不明', ending(Kind.UNCLEAR, pending=True)),
-                          ('结果不明但没有记录', ending(Kind.UNCLEAR)),
                           ('没有结果', lambda task: None), ('说不清的错误', lambda task: 1/0)):
             with self.subTest(name):
                 self.setUp()
@@ -105,6 +184,202 @@ class ExtraTests(unittest.TestCase):
                 self.assertEqual(self.log, ['回大世界', HOTEL])     # 没有再动画面
                 rows = self.rows()
                 self.assertTrue(rows[COFFEE].startswith('未开始') and rows[VINE].startswith('未开始'), rows)
+
+    def test_unclear_needs_world_and_no_interruption(self):
+        for stop in ('', '失焦', '未返回', '手动接管'):
+            with self.subTest(stop=stop):
+                self.setUp()
+                def end(task):
+                    task.outcome = ending(Kind.UNCLEAR)
+                    if stop == '失焦':
+                        INTERRUPTIONS.blocked = stop
+                    if stop == '手动接管':
+                        INTERRUPTIONS.hard_stop = stop
+                self.away = 2 if stop == '未返回' else 0
+                daily = self.daily(**{BOUNTY: end})
+                self.assertEqual(extras.run(daily, self.report, [BOUNTY, VINE]), not stop)
+                self.assertEqual(VINE in self.log, not stop)
+                if not stop:
+                    self.assertEqual(self.report.overall_status, 'partial')
+                    self.assertIn('结果未确认', self.rows()[BOUNTY])
+
+    def test_unclear_for_each_registered_extra_and_route_tasks(self):
+        # 采集和刷怪分支尚未并入本清单，按注册后的入口模拟，同样走通用队列。
+        route_tasks = {'自动采集': 'GatherTask', '自动刷怪物材料': 'MonsterTask'}
+        route_ids = {'自动采集': 'extra_gather', '自动刷怪物材料': 'extra_monster'}
+        with patch.dict(extras.TASKS, route_tasks), patch.dict(extras.IDS, route_ids), \
+                patch.dict(daily_order.EXTRAS, {v: k for k, v in route_ids.items()}):
+            for key in extras.TASKS:
+                with self.subTest(key=key):
+                    self.setUp()
+                    daily = self.daily(**{key: ending(Kind.UNCLEAR)})
+                    later = COFFEE if key != COFFEE else BOUNTY
+                    self.assertTrue(extras.run(daily, self.report, [key, later]))
+                    self.assertEqual([k for k in self.log if k in extras.TASKS], [key, later])
+                    self.assertEqual(self.report.overall_status, 'partial')
+
+    @unittest.skipUnless(HAS_OK, '需要 OK 和 numpy')
+    def test_record_handoff_with_two_more_extras(self):
+        """交接时始终是大世界，只验证记录处理。结算页和选牌页另测。"""
+        from src.daily_flow.modules.go_home import HOME, HomeRun
+        from src.daily_flow.contracts import ActionPlan
+        from src.daily_flow.stop_outcome import Run, hotel_result, hunt_result, vine_result
+
+        actions = {
+            'vine_shop': ('vine', 'shop_upgrade', 'shop', 'vine_upgrade'),
+            'vine': ('vine', 'vine_reward', 'result', 'vine_claim'),
+            'hotel_refresh': ('hotel_refresh', 'refresh', '催化剂选择', '刷新'),
+            'hotel': ('hotel', 'hotel_reward', 'result', '单倍领取'),
+            'hotel_perks': ('hotel_perks', 'activate', '会员特权', '激活'),
+            'hotel_points': ('hotel_points', 'claim', '积分兑换', 'reward'),
+            'hotel_weekly': ('hotel_weekly', 'claim', '每周报酬', 'reward'),
+            'street': ('street', 'street_reward', 'result', 'street_claim'),
+        }
+        cases = (
+            (VINE, ('vine_shop',), True), (VINE, ('vine',), True), (VINE, ('vine_shop', 'vine'), True),
+            (HOTEL, ('hotel_refresh',), True), (HOTEL, ('hotel',), True), (HOTEL, ('hotel_refresh', 'hotel'), True),
+            (STREET, ('street',), True), (HOTEL, ('hotel_perks',), False),
+            (HOTEL, ('hotel_points',), False), (HOTEL, ('hotel_weekly',), False),
+            (HOTEL, ('hotel_refresh', 'hotel_perks'), False), (VINE, ('vine_shop', 'hotel_refresh'), False),
+        )
+        for key, kinds, onward in cases:
+            with self.subTest(kinds=kinds):
+                self.log.clear()
+                root = self.journal_in_folder()
+                root.auto_file = True
+                owner = extras.EXTRA_SCOPES[extras.IDS[key]]
+                scope = root.for_module(owner) if owner in kinds else root
+                saved = {}
+
+                def operate(task):
+                    run = Run.begin(root)
+                    extras.notify_started(task, scope)
+                    for kind in kinds:
+                        record = scope.for_module(kind)
+                        token = record.begin(ActionPlan(*actions[kind], '核对', mutating=True))
+                        record.mark_uncertain(token, '未确认')
+                    saved.update(root.scoped_records())
+                    settle = {VINE: vine_result, HOTEL: hotel_result, STREET: hunt_result}[key]
+                    task.outcome = settle(key, '未确认', {}, run)
+
+                daily = self.daily(**{key: operate})
+                self.start(daily)
+                daily.sleep = MagicMock()
+                daily.main_page = lambda frame, mode: frame
+                daily.executor.interaction = MagicMock()
+                with patch.object(extras, 'go_home', self.real_go_home), \
+                        patch.object(HomeRun, 'frame', return_value=HOME) as frame, \
+                        patch('src.daily_flow.page_run.loading_percent', return_value=None):
+                    continued = extras.run(daily, self.report, [key, COFFEE, BOUNTY])
+                self.assertEqual(set(saved), set(kinds))
+                self.assertEqual(continued, onward, self.report.modules[-1].note)
+                self.assertEqual([k for k in self.log if k in extras.TASKS], [key, COFFEE, BOUNTY] if onward else [key])
+                if onward:
+                    self.assertGreaterEqual(frame.call_count, 10)
+                    self.assertEqual(self.report.overall_status, 'partial')
+                    self.assertIn(extras.IDS[key], self.report.unconfirmed_modules)
+                    saved.pop(owner, None)
+                self.assertEqual(root.scoped_records(), saved)
+
+    @unittest.skipUnless(HAS_OK, '需要 OK 和 numpy')
+    def test_hotel_refresh_stops_on_choice_screen(self):
+        from tests.test_hotel_cards import HotelCardsTests
+        from src.daily_flow.contracts import ActionPlan
+        from src.daily_flow.modules.go_home import HOME, HomeRun
+        from src.daily_flow.stop_outcome import Run, hotel_result
+
+        choice = HotelCardsTests().screen('催化剂')
+        root = self.journal_in_folder()
+        root.auto_file = True
+        saved = {}
+
+        def operate(task):
+            run = Run.begin(root)
+            extras.notify_started(task, root)
+            record = root.for_module('hotel_refresh')
+            token = record.begin(ActionPlan('hotel_refresh', 'refresh', '催化剂选择', '刷新', '核对', mutating=True))
+            record.mark_uncertain(token, '未确认')
+            saved.update(root.scoped_records())
+            task.outcome = hotel_result(HOTEL, '未确认', {}, run)
+
+        daily = self.daily(**{HOTEL: operate})
+        self.start(daily)
+        daily.sleep = MagicMock()
+        daily.ocr = MagicMock(return_value=[])
+        daily.main_page = lambda frame, mode: HOME if frame is HOME else None
+        daily.executor.interaction = MagicMock()
+        with patch.object(extras, 'go_home', self.real_go_home), \
+                patch.object(HomeRun, 'frame', side_effect=lambda: choice if saved else HOME), \
+                patch('src.daily_flow.modules.go_home.LOADING', 0), \
+                patch('src.daily_flow.page_run.loading_percent', return_value=None), \
+                patch.object(HomeRun, 'send') as send:
+            self.assertFalse(extras.run(daily, self.report, [HOTEL, COFFEE, BOUNTY]))
+        send.assert_not_called()
+        self.assertIn('hotel_refresh', saved)
+        self.assertEqual(root.scoped_records(), saved)
+        self.assertEqual([k for k in self.log if k in extras.TASKS], [HOTEL])
+        self.assertIn('没有认出', next(m.note for m in self.report.modules if m.title == HOTEL))
+
+    @unittest.skipUnless(HAS_OK, '需要 OK 和 numpy')
+    def test_changed_old_shop_record_stops_before_unclear_return(self):
+        from src.daily_flow.contracts import ActionPlan
+        from src.daily_flow.modules.go_home import HOME, HomeRun
+        from src.daily_flow.stop_outcome import Run, vine_result
+
+        root = self.journal_in_folder()
+        shop = root.vine_shop()
+        token = shop.begin(ActionPlan('vine', 'shop_upgrade', 'shop', 'vine_upgrade', '核对', mutating=True))
+
+        def change(task):
+            run = Run.begin(root)
+            extras.notify_started(task, root)
+            shop.mark_uncertain(token, '已变化')
+            task.outcome = vine_result(VINE, '未确认', {}, run)
+
+        daily = self.daily(**{VINE: change})
+        self.start(daily)
+        daily.sleep = MagicMock()
+        daily.main_page = lambda frame, mode: frame
+        daily.executor.interaction = MagicMock()
+        with patch.object(extras, 'go_home', self.real_go_home), \
+                patch.object(HomeRun, 'frame', return_value=HOME) as frame, \
+                patch('src.daily_flow.page_run.loading_percent', return_value=None):
+            self.assertFalse(extras.run(daily, self.report, [VINE, COFFEE, BOUNTY]))
+        self.assertEqual(frame.call_count, 2)
+        self.assertEqual(self.log, [VINE])
+        self.assertTrue(shop.has_pending())
+
+    def test_unclear_paid_extra_continues_with_remaining_trips_only(self):
+        from src.daily_flow.contracts import ActionPlan
+        from src.daily_flow.reward_budget import SharedBudget, TRIP_LIMIT, ResourceBudget
+        from src.daily_flow.resume_budget import snapshot_shared_budget
+        root = self.journal_in_folder()
+        root.auto_file = True
+        def pay(task):
+            scope = root.for_module('coffee')
+            extras.notify_started(task, scope)
+            token = scope.begin(ActionPlan('coffee', 'coffee_reward', 'result', 'coffee_claim', '行程', mutating=True))
+            self.assertTrue(account.begin(token, 20, balance=100, authorized=20))
+            scope.mark_uncertain(token, '没看清')
+            task.outcome = ending(Kind.SUBMITTED, pending=True)
+        daily = self.daily(**{IDLE: pay})
+        daily.shared_budget = SharedBudget({TRIP_LIMIT: 40})
+        account = daily.shared_budget.idle_trip
+        daily._started_extras = set()
+        self.start(daily)
+        self.assertTrue(extras.run(daily, self.report, [IDLE, COFFEE, IDLE, VINE]))
+        self.assertEqual([key for key in self.log if key in extras.TASKS], [IDLE, COFFEE, VINE])
+        self.assertEqual(self.report.unconfirmed_modules, ['extra_idle'])
+        self.assertIn('结果未确认', self.rows()[IDLE])
+        self.assertIn('已完成', self.rows()[VINE])
+        self.assertEqual(self.report.overall_status, 'partial')
+        self.assertFalse(self.report.pending or root.scoped_records())
+        self.assertEqual(snapshot_shared_budget(daily.shared_budget).idle_trip_remaining, 20)
+        saved = ResourceBudget.resume(account.snapshot())
+        self.assertEqual((saved.spent, saved.unverified, saved.balance, saved.remaining), (20, 20, None, 20))
+        self.assertFalse(saved.begin('over', 21, balance=100, authorized=40))
+        self.assertTrue(saved.begin('next', 20, balance=100, authorized=40))
+        self.assertIn('已核验消耗 0', list(daily.shared_budget.summary())[1])
 
     def test_unclear_result_is_reported_as_pending(self):
         extras.run(self.daily(**{HOTEL: ending(Kind.SUBMITTED, pending=True)}), self.report, [HOTEL])

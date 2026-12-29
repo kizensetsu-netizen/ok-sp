@@ -184,6 +184,10 @@ class ResumeBudgetDecisions(unittest.TestCase):
                     free_override_modules=('gift', 'extra_hotel'))
         for mode in ('resume', 'new_round'):
             plan = resume.decide_resume(cp, mode=mode, **args)
+            if mode == 'new_round':
+                self.assertEqual(plan.runnable_module_ids, order)
+                self.assertFalse(plan.blocked_pending_modules)
+                continue
             self.assertEqual(plan.blocked_pending_modules, ('gift', 'extra_hotel'))
             self.assertEqual(plan.runnable_module_ids, ('mail',))
 
@@ -202,6 +206,9 @@ class ResumeBudgetDecisions(unittest.TestCase):
         for mode in ('resume', 'new_round'):
             plan = resume.decide_resume(self.cp, mode=mode, **self.keys, current_budget=self.used,
                                         live_pending_records=iter(['training']))
+            if mode == 'new_round':
+                self.assertFalse(plan.blocked_pending_modules or plan.budget.locked)
+                continue
             self.assertEqual(plan.blocked_pending_modules, ('training', 'extra_hotel'))
             self.assertTrue(plan.budget.locked)
             self.assertEqual(plan.runnable_module_ids, ('mail',))

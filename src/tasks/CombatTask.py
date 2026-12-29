@@ -71,12 +71,12 @@ class CombatTask(stop_outcome.StopReport, BaseSPTask):
         self.check_exit_policy()
         journal = ActionJournal()
         with acquire_window_lease() as lease:
-            self.note_start(journal)
+            self.note_start(journal, lease)
             journal = self.task_journal(journal)
             journal.assert_clear()
             native = self.executor.interaction.foreground_input()
             try:
-                extras.notify_started(self)
+                extras.notify_started(self, journal)
                 result = self.run_flow(native, lease, journal)
                 self.check_exit_policy()
                 self.show_outcome(result)

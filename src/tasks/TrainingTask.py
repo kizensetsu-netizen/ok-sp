@@ -183,7 +183,7 @@ class TrainingTask(CombatTask):
         self.check_exit_policy()
         journal = ActionJournal()
         with acquire_window_lease() as lease:
-            self.note_start(journal)
+            self.note_start(journal, lease)
             journal = journal.for_module('training')
             journal.assert_clear()
             native = self.executor.interaction.foreground_input()

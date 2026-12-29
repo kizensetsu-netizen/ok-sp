@@ -272,7 +272,7 @@ class Daily(Fixture):
             view = run.to_observation()
             for text in ('邮件', '每日送礼', '其他项目已继续', '核对'):
                 self.assertIn(text, view.headline)
-            self.assertIn('逐笔归档', view.note)
+            self.assertIn('不用手动归档', view.note)
             self.assertIsNone(view.record)
             for name in before:
                 self.assertIn(name, format_results(run))

@@ -193,11 +193,17 @@ class Cases:
         self.assertEqual(self.path(mode).read_bytes(), raw)
         self.assertEqual(self.archived(), [])
         self.assertTrue(report.pending)
-        self.assertIn('记录保留', '\n'.join(report.notes))
+        self.assertIn(self.path(mode).name, report.locks)
 
     def clean(self):
         for item in sorted(self.dir.rglob('*'), reverse=True):
             item.unlink() if item.is_file() else item.rmdir()
+
+    def test_restart_checks_turn_before_fallback(self):
+        raw = self.leave(REP, 'rep_entry')
+        game = Game()
+        self.assertFalse(self.play(game, REP).pending)
+        self.settled(REP, raw)
 
     def test_each_page_turn_is_archived_then_the_item_runs_as_usual(self):
         usual = {REP: [ESC, 'rep_entry', 'rep_level', ESC], ACH: [ESC, 'menu_arrow', 'achievement_entry', ESC, 'menu_back']}
@@ -223,13 +229,17 @@ class Cases:
                         self.settled(mode, raw)
                     self.clean()
 
-    def test_send_error_is_marked_unclear_and_kept(self):
+    def test_send_error_is_filed_unchecked_after_menu_confirmation(self):
         for mode, target in ALL:
             with self.subTest(mode=mode, target=target):
                 raw, game = self.leave(mode, target, 'error'), Game()
                 self.assertTrue(json.loads(raw)['uncertain'])
-                self.kept(mode, raw, self.play(game, mode, 侦探行令=True))
-                self.assertEqual(game.sent, [ESC, 'pass_entry'])
+                report = self.play(game, mode)
+                self.assertFalse(report.pending)
+                result, = (self.dir / ARCHIVE_DIR_NAME).glob('*.result.json')
+                detail = json.loads(result.read_bytes())
+                self.assertEqual(detail['status'], '已归档，结果未核对')
+                self.assertEqual((result.parent / detail['archived_file']).read_bytes(), raw)
                 self.clean()
 
     def test_starting_on_the_menu_or_its_second_page(self):
@@ -349,9 +359,9 @@ class MenuPendingTests(Cases, Fixture):
                         raise Kill()
                 game.on_click = die
                 with self.assertRaises(Kill):
-                    self.play(game, mode)
+                    self.play(game, mode, fail_unchecked=True)
                 raw, game = self.path(mode).read_bytes(), Game()
-                self.kept(mode, raw, self.play(game, mode, 侦探行令=True))
+                self.kept(mode, raw, self.play(game, mode, fail_unchecked=True, 侦探行令=True))
                 self.assertEqual(game.sent, [ESC, 'pass_entry'])    # 没为它多按，后面的项目照常开始
                 self.clean()
 
@@ -370,7 +380,7 @@ class MenuPendingTests(Cases, Fixture):
             with self.subTest(change=change):
                 changed = self.write(self.path(REP).name, {**entry, **change})
                 game = Game()
-                self.assertTrue(self.play(game, REP).pending)
+                self.assertTrue(self.play(game, REP, fail_unchecked=change.get('target_key') == 'rep_claim').pending)
                 self.assertEqual((self.path(REP).read_bytes(), self.archived(), game.sent), (changed, [], []))
         def twice(name, first):
             line = f'  "{name}": '.encode()
@@ -433,9 +443,12 @@ class MenuPendingTests(Cases, Fixture):
                 self.assertEqual(self.path(REP).read_bytes() if data else None, data)
 
     def test_two_records_are_settled_one_by_one_and_others_stay(self):
-        first, second = self.leave(REP, 'rep_level'), self.leave(ACH, 'menu_back')
+        first = self.leave(REP, 'rep_level')
+        self.path(REP).unlink()  # 分开准备两次中断，避免准备第二笔时先收走第一笔。
+        second = self.leave(ACH, 'menu_back')
+        self.path(REP).write_bytes(first)
         mail = self.write('daily-pending-mail.json', daily_record(expected_page='reward_mail'))
-        report = self.play(Game(), REP, ACH)
+        report = self.play(Game(), REP, ACH, fail_unchecked=True)
         self.settled(REP, first)
         self.settled(ACH, second)
         self.assertEqual((self.dir / 'daily-pending-mail.json').read_bytes(), mail)
@@ -446,7 +459,7 @@ class MenuPendingTests(Cases, Fixture):
         claim = self.write(self.path(ACH).name, {**json.loads(turn), 'module_id': ACH, 'action_id': 'achievement-3',
                                                  'token': 'achievement:achievement-3:7', 'expected_page': ACHIEVEMENT,
                                                  'target_key': 'achievement_claim'})
-        report = self.play(Game(), REP, ACH)
+        report = self.play(Game(), REP, ACH, fail_unchecked=True)
         self.settled(REP, turn)
         self.assertEqual(self.path(ACH).read_bytes(), claim)
         self.assertEqual(set(report.locks), {self.path(ACH).name})
@@ -454,18 +467,18 @@ class MenuPendingTests(Cases, Fixture):
     def test_extras_run_again_after_archiving(self):
         ran = []
 
-        def one(daily, key):
+        def one(daily, key, *, report=None):
             ran.append(key)
             return extras.result(key, ModuleStatus.COMPLETED, ''), True
         with patch.object(extras, 'go_home', lambda *_: None), patch.object(extras, 'run_one', one):
             raw = self.leave(REP, 'rep_entry')
-            self.play(Game(), REP, 咖啡工坊=True)
+            self.play(Game(), REP, fail_unchecked=True, 咖啡工坊=True)
             self.settled(REP, raw)
             self.assertEqual(ran, ['咖啡工坊'])
             ran.clear()
             self.clean()
             raw = self.leave(REP, 'rep_entry', 'error')
-            report = self.play(Game(), REP, 咖啡工坊=True)
+            report = self.play(Game(), REP, fail_unchecked=True, 咖啡工坊=True)
             self.kept(REP, raw, report)
             self.assertEqual(ran, ['咖啡工坊'])    # 声望那笔仍需核对，不挡住咖啡
 

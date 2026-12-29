@@ -12,9 +12,9 @@ from ok.ui.qt.kit.theme import set_style_property
 from src.rounds import ROUND
 from src.daily import DONE, READY, STATES, TODO, UNKNOWN
 from src.daily_flow.journal import (ARCHIVE_DIR_NAME, PendingArchiveError, archive_pending_record,
-                                    KEPT, blocking_records, classify_block, list_pending_records, read_error_text)
+                                    KEPT, blocks_all_inputs, blocking_records, classify_block, list_pending_records, read_error_text)
 from src.daily_flow.failure import ResultView
-from src.daily_flow import free_claim
+from src.daily_flow.journal_parse import VINE_SHOP
 from src.daily_flow.report import record_summary
 from src.daily_flow.roam_topup import advise_from_observation
 
@@ -170,7 +170,7 @@ class PendingWatch(QObject):
             self.page.refresh(records, error)
         if not error:  # 恢复读取后，下次再读不出要重新提示
             _seen.difference_update([key for key in _seen if key[0] == 'error'])
-        records = [r for r in records if not free_claim.previous(self.journal, r)]
+        records = [r for r in records if blocks_all_inputs(r)]
         if not (records or error) or _on_screen(self.page) or _on_screen(_manager):
             self.close_notice()
             return None
@@ -208,9 +208,21 @@ def _tone(record):
     return 'warning' if record.archivable else 'danger'
 
 
+def _effect(record):
+    """对玩家的影响。只有异常和来源不明的记录会挡住下一次运行。"""
+    if blocks_all_inputs(record):
+        return record.scope
+    return ('这一局不再买东西，助手开下一局就恢复。' if record.kind == VINE_SHOP
+            else '这一轮不再重复领，下次运行照常做。')
+
+
 def _instructions(record):
     if record.archivable:
-        return '核对方法', record.check_hint()
+        hint = record.check_hint()
+        if not blocks_all_inputs(record):
+            hint = hint.removesuffix('能确认结果后再归档；不能确认时保留记录。')
+            hint += '不用手动归档，开下一局后自己收起来。' if record.kind == VINE_SHOP else '不用手动归档，下次运行会自己收起来。'
+        return '核对方法', hint
     reason = record.refusal
     if record.unreadable:
         reason += '请检查 configs 的读取权限，解除文件占用后刷新。'
@@ -320,9 +332,8 @@ class PendingRecordsDialog(QDialog):
         layout.setContentsMargins(28, 20, 28, 20)
         layout.setSpacing(12)
         layout.addWidget(Label(PENDING_PAGE_TITLE, 'title'))
-        layout.addWidget(Label('领取前写下的记录。结果不明时保留，用来防止重复领取。请先在游戏内核对该笔操作是否已生效；'
-                               f'能确认后才归档。归档把原记录移入 configs/{ARCHIVE_DIR_NAME} 保存，'
-                               '不会领取、重跑或记为到账。', 'secondary', word_wrap=True))
+        layout.addWidget(Label('点了领取却没看清到没到账的记在这里，不影响下次运行。再次运行时会自己收起来，想先核对也可以手动归档。'
+                               f'归档只是把记录移入 configs/{ARCHIVE_DIR_NAME} 保存，不会领取、重跑或记为到账。', 'secondary', word_wrap=True))
         self.list = QListWidget()
         self.list.setObjectName('shotList')  # 框架的列表样式：圆角行、悬停和选中底色
         self.list.setIconSize(QSize(18, 18))
@@ -428,7 +439,7 @@ class PendingRecordsDialog(QDialog):
             self.detail.setText(self.read_error or ('请在上面选择一笔记录查看详情。先在游戏内核对，再决定是否归档。'
                                                     if self.records else '当前没有待核验记录。'))
             return
-        lines = [record_summary(record), '状态：' + record.status, '影响：' + record.scope,
+        lines = [record_summary(record), '状态：' + record.status, '影响：' + _effect(record),
                  '：'.join(_instructions(record))]
         self.detail.setText('\n'.join(lines))
 
@@ -501,6 +512,10 @@ class BlockedPrompt(PopupWindow):
         self.read_error = error
         if error:
             reason = error
+        elif (self.target or found.kind == KEPT) and records and not any(map(blocks_all_inputs, records)):
+            reason = ('这一笔买卖没看清结果，没有重复点。这一局不再买东西，助手开下一局就恢复。'
+                      if self.target and self.target.kind == VINE_SHOP else
+                      '这一笔没看清到没到账，已经记下，没有重复点。不用手动归档，下次运行照常做。')
         elif found.kind == KEPT:
             reason = ('本次操作结果不明，已保留待核验记录，用来防止重复领取。请先在游戏内核对这笔操作是否已生效，'
                       '再到「待核验记录」中处理；核对前不要归档。')
@@ -517,7 +532,7 @@ class BlockedPrompt(PopupWindow):
         self.add_state('danger' if error or unreadable else 'warning', f'{task or "任务"}已停止。', reason)
         rows = []
         if self.target is not None:
-            rows = [_row('影响', self.target.scope), _row(*_instructions(self.target))]
+            rows = [_row('影响', _effect(self.target)), _row(*_instructions(self.target))]
         if result is not None:
             rows.append(self._result_row(result))
         if rows:
@@ -710,8 +725,8 @@ class PendingPage(QWidget):
         column.setContentsMargins(28, 20, 28, 28)
         column.setSpacing(8)
         column.addLayout(header)
-        column.addWidget(Label('自动领取前会先记一笔，没能确认结果的留在这里，防止重复领取。请先在游戏内核对，再逐笔归档；'
-                               '归档不代表奖励已到账。', 'secondary', word_wrap=True))
+        column.addWidget(Label('点了领取却没看清到没到账的记在这里。收起来只是移走记录，不代表奖励已到账。',
+                               'secondary', word_wrap=True))
         column.addSpacing(4)
         column.addWidget(self.state)
         column.addSpacing(4)
@@ -735,6 +750,9 @@ class PendingPage(QWidget):
         records = records or []
         if error:
             tone, (summary, hint) = 'danger', _error_lines(error)
+        elif records and not any(map(blocks_all_inputs, records)):
+            tone, summary = 'success', f'有 {len(records)} 笔没看清结果，不影响下次运行。'
+            hint = '不用手动归档，再次运行时会自己收起来。想核对就进游戏看一眼，怎么看写在详情里。'
         elif records:
             tone, summary = 'warning', f'当前有 {len(records)} 笔待核验记录，会阻止对应的自动领取。'
             hint = '清空日志或重启不会解除。每笔怎么核对写在详情里，归档前还会再确认一次。'
@@ -752,7 +770,7 @@ class PendingPage(QWidget):
                 row.deleteLater()
             self.records.rows.clear()
             for record in records:
-                self.records.add_row(_row(record.title, '\n'.join(filter(None, (record.scope, _source(record)))),
+                self.records.add_row(_row(record.title, '\n'.join(filter(None, (_effect(record), _source(record)))),
                                           Pill(record.status, _tone(record))))
         if _on_screen(self):
             _seen.update(_keys(records, error))
@@ -835,7 +853,7 @@ class Overview(QTextEdit):
 
     def _pending_entry(self):
         return (f'<p><a href="{PENDING_LINK}">{PENDING_ENTRY}</a>　'
-                '<small>先在游戏内核对结果；归档只移走记录，不代表到账。</small></p>')
+                '<small>不影响下次运行，到时会自己收起来，不代表到账。</small></p>')
 
     def _record_link(self, name):
         """首行所指那一笔记录的直达链接；已不在列表里时不给。"""
@@ -928,7 +946,7 @@ class Overview(QTextEdit):
                         continue
                     self._linked_records[record.file_name] = record
                     lines.append(f'<p><a href="{PENDING_LINK}#{escape(record.file_name)}">'
-                                 f'{escape(record.short_reason)}</a><br><small>影响：{escape(record.scope)}</small></p>')
+                                 f'{escape(record.short_reason)}</a><br><small>影响：{escape(_effect(record))}</small></p>')
             has_pending = (any(row.value == 'uncertain' for row in result.items)
                            or pending_count(self.pending_journal) != 0)
             advice_html = self._footprint_advice_html(result, pending=blocked or has_pending)

@@ -242,12 +242,17 @@ class MenuReward(FreeReward):
     def check_pending(self, task, lease, gateway, record, add_note):
         """上次停在翻页或选级时留下的记录：确认回到主菜单后归档。领取记录另看奖励页。"""
         def keep(reason):
-            add_note(f'{self.title}的旧记录没有自动归档：{reason}。记录保留，请人工核对。')
-            return False
+            add_note(f'{self.title}的旧记录没有自动归档：{reason}。记录保留。')
+            # 未确认退页，不能据此放行下一次翻页。只有普通领取核对失败才交给未核对归档。
+            return None
 
-        target = page_turn(gateway.journal.for_module(self.module_id), record, self.mode)
+        scope = gateway.journal.for_module(self.module_id)
+        target = page_turn(scope, record, self.mode)
         if not target:
-            return super().check_pending(task, lease, gateway, record, add_note)
+            if scope.pending_claim(record)[0] == self.review_key:
+                return super().check_pending(task, lease, gateway, record, add_note)
+            if not page_turn(scope, record, self.mode, uncertain=True):
+                return keep('与翻页记录格式不符')
         menu = MenuReturn(self)
         note = menu.run(task, lease, gateway, keep_menu=True).note
         if not menu.confirmed:
@@ -262,7 +267,9 @@ class MenuReward(FreeReward):
                 keep(f'没有确认回到主菜单（{note}）')
                 if touched or menu.touched or interrupted():
                     raise RuntimeError('核对翻页旧记录时停止')  # 总调度据此不再继续后面的项目
-                return False
+                return None
+        if not target:
+            return False  # 曾报发送异常，已确认安全退页，但不能判定当时的结果。
         archive_checked_record(
             record, journal=gateway.journal, lease=lease,
             basis=f'记录与程序翻页时写下的完全一致（{target}），连续两张新画面确认在主菜单，没有还没生效的按键',
@@ -335,7 +342,7 @@ def interrupted():
     return bool(INTERRUPTIONS.hard_stop or INTERRUPTIONS.blocked)
 
 
-def page_turn(journal, record, mode):
+def page_turn(journal, record, mode, *, uncertain=False):
     """整份记录都和翻页时写下的一样才返回动作名。发送时报过错的记成结果不明，不算。"""
     try:
         data = journal.path.read_bytes()
@@ -344,9 +351,10 @@ def page_turn(journal, record, mode):
         written = json.dumps(entry, ensure_ascii=False, indent=2).encode('utf8')
     except (OSError, ValueError, RecursionError):
         return None
+    fields = FIELDS + ('updated_at',) if uncertain else FIELDS
     if (not record.archivable or hashlib.sha256(data).hexdigest() != record.digest
-            or data.replace(b'\r\n', b'\n') != written or tuple(entry) != FIELDS
-            or entry['module_id'] != mode or entry['uncertain'] or entry['expected_effect'] != '等待界面回执'
+            or data.replace(b'\r\n', b'\n') != written or tuple(entry) != fields
+            or entry['module_id'] != mode or bool(entry['uncertain']) != uncertain or entry['expected_effect'] != '等待界面回执'
             or (entry['expected_page'], entry['target_key']) not in TURNS[mode]
             or datetime.fromisoformat(entry['created_at']) > datetime.now().astimezone()):
         return None

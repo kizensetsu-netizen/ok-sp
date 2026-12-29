@@ -59,6 +59,57 @@ class ContinueTests(unittest.TestCase):
         self.assertFalse(report.pending or self.root.scoped_records())
         self.assertEqual(len(self.archives()), 1)
 
+    def test_unclear_paid_claim_releases_next_energy_task_after_safe_return(self):
+        from src.daily_flow.reward_budget import SharedBudget, ENERGY_LIMIT, ENABLED
+        for kind, action, page, button, returned in (
+                ('training', 'training_reward', 'single', 'training_confirm', 'menu'),
+                ('weekly_review', 'weekly_reward', '永恒与瞬息', 'weekly_claim_confirm', 'home')):
+            with self.subTest(kind=kind):
+                first = FakeModule(kind)
+                first.halt_on_failure = kind == 'weekly_review'
+                first.supports_menu = True
+                self.next = FakeModule('weekly_review' if kind == 'training' else 'training', order=50)
+                self.next.supports_menu = True
+                self.task.config.update({ENABLED: True, ENERGY_LIMIT: 120})
+                self.task.shared_budget = SharedBudget.start(self.task.config)
+                account = self.task.shared_budget.energy
+                self.task.recover_daily = Mock(return_value=returned)
+                def submit(task, lease, gateway, **options):
+                    journal = gateway.journal
+                    token = journal.begin(ActionPlan(kind, action, page, button, '精力', mutating=True))
+                    self.assertTrue(account.begin(token, 60, balance=180, authorized=60))
+                    journal.mark_uncertain(token, '没看清')
+                    if kind == 'training':
+                        from src.daily_flow.modules.daily_training import TrainingResult
+                        return TrainingResult(kind, ModuleStatus.UNCERTAIN, actions=1,
+                                              submitted_receipts=frozenset({1}))
+                    return ModuleResult(kind, ModuleStatus.UNCERTAIN, actions=1, note='战斗结束' * 30)
+                first.run = submit
+                report = self.play(first)
+                self.assertEqual((self.next.calls, report.overall_status), (1, 'partial'))
+                self.assertEqual(report.unconfirmed_modules, [kind])
+                self.assertFalse(report.pending or report.verified_count or self.root.scoped_records())
+                self.assertEqual((account.unverified, account.remaining), (60, 60))
+                from src.daily_flow.report import report_failure, result_rows
+                view = report.to_observation()
+                self.assertFalse(view.pending or report_failure(report).pending)
+                self.assertIn('结果未确认，已自动留档', view.headline)
+                self.assertIn('结果未确认，已自动留档', result_rows(report)[1][1])
+        self.assertEqual(len(self.archives()), 2)
+
+    def test_new_sibling_prevents_paid_filing(self):
+        first = FakeModule('training')
+        def submit(task, lease, gateway, **options):
+            scope = gateway.journal
+            scope.begin(ActionPlan('training', 'training_reward', 'single', 'training_confirm', '精力', mutating=True))
+            self.root.for_module('gift').begin(self.plan)
+            return ModuleResult('training', ModuleStatus.UNCERTAIN, returned_home=True)
+        first.run = submit
+        report = self.play(first)
+        self.assertTrue(report.pending)
+        self.assertFalse(self.next.calls or self.archives())
+        self.assertEqual(set(self.root.scoped_records()), {'training', 'gift'})
+
     def test_old_record_preserved_without_lock(self):
         old = self.root.for_module('gift')
         old.begin(self.plan)
@@ -160,24 +211,95 @@ class ContinueTests(unittest.TestCase):
         self.assertFalse(new_report.unconfirmed_modules)
         self.assertEqual(archived[0].read_bytes(), original)
 
-    def test_old_purchase_and_paid_resource_keep_the_existing_locks(self):
-        for kind, plan in (
-            ('gift', ActionPlan('gift', 'gift_buy', 'gift_shop', 'gift_shop_confirm', '古董币未核对', mutating=True)),
-            ('training', ActionPlan('training', 'training_reward', 'single', 'training_confirm', '精力未核对', mutating=True)),
+    def test_restart_each_scope_standalone_and_daily(self):
+        from src.daily_flow.stop_outcome import StopReport
+        paid = 'training hotel weekly_review coffee vine street gift hotel_perks hotel_refresh'.split()
+        for case in (
+            'training training_reward single training_confirm', 'hotel hotel_reward result 单倍领取',
+            'weekly_review weekly_reward 永恒与瞬息 weekly_claim_confirm', 'coffee coffee_reward result coffee_claim',
+            'vine vine_reward result vine_claim', 'street street_reward result street_claim',
+            'gift gift_buy gift_shop gift_shop_confirm', 'hotel_perks activate 会员特权 激活',
+            'hotel_refresh refresh 催化剂选择 刷新', 'estate income 城市地产 当前可领取',
+            'estate_assist assist_claim 城市地产 assist_claim', 'mail mail-1 reward_mail mail_all',
+            'reputation reputation-1 reward_reputation rep_claim',
+            'achievement achievement-1 reward_achievement achievement_claim',
+            'roam roam-1 reward_roam footprint_claim', 'detective detective-1 pass_tasks pass_tasks_claim',
         ):
-            with self.subTest(kind=kind):
-                old = self.root.for_module(kind)
-                old.begin(plan)
-                original = old.path.read_bytes()
-                first = FakeModule(kind, '待核验付费项', 10)
-                report = self.play(first)
-                self.assertEqual(first.calls, 0)
-                self.assertTrue(report.pending)
-                self.assertEqual(old.path.read_bytes(), original)
-                self.assertFalse(self.archives())
-                old.path.unlink()  # 仅清理本测试自己的临时文件，下一种资源单独检查。
+            kind, action, page, target = case.split()
+            for daily in (False, True):
+                with self.subTest(kind=kind, daily=daily):
+                    scope = self.root.for_module(kind)
+                    scope.begin(ActionPlan(kind, action, page, target, '未确认', mutating=True))
+                    original = scope.path.read_bytes()
+                    if daily:
+                        first = FakeModule(kind)
+                        report = DailyOrchestrator(self.task, [first], self.gateway,
+                                                   lease_manager=WindowLeaseManager()).run()
+                        self.assertEqual(first.calls, 1)
+                        self.assertFalse(report.pending or report.initial_locks or report.verified_count)
+                        notes = ''.join(report.notes)
+                        self.assertIn('不计到账', notes)
+                        self.assertEqual('按已经扣过算' in notes, kind in paid)
+                    else:
+                        single = Mock(within=None)
+                        with WindowLeaseManager().acquire() as lease:
+                            StopReport.note_start(single, self.root, lease)
+                            self.root.for_module(kind).assert_clear()
+                        single.info_set.assert_called_once()
+                    self.assertFalse(scope.path.exists())
+                    self.assertIn(original, [file.read_bytes() for file in self.archives()])
 
-    def test_hotel_refresh_keeps_current_and_previous_local_debit_locks(self):
+    def test_previous_snapshot_replaced_or_blocked_is_never_filed(self):
+        scope = self.root.for_module('gift')
+        scope.begin(self.plan)
+        old = self.root.scoped_records()
+        changed = json.loads(scope.path.read_bytes())
+        changed['uncertain'] = '新记录'
+        scope.path.write_text(json.dumps(changed), encoding='utf8')
+        original = scope.path.read_bytes()
+        with WindowLeaseManager().acquire() as lease:
+            self.assertFalse(self.root.file_previous(lease, old))
+            for path in (self.root.path, self.root.legacy_path, self.root.for_module('mail').path,
+                         self.path / 'daily-pending-archiving-test.json', self.path / 'daily-pending-blocked-test.json'):
+                with self.subTest(path.name):
+                    path.write_bytes(b'{')
+                    self.assertFalse(self.root.file_previous(lease))
+                    self.assertEqual(scope.path.read_bytes(), original)
+                    path.unlink()
+        self.assertFalse(self.archives())
+
+    def test_shared_budget_and_shop_on_restart(self):
+        from src.daily_flow.reward_budget import SharedBudget
+        from tests.test_pending_records import vine_record
+        shop = self.root.vine_shop()
+        raw = json.dumps(vine_record()).encode()
+        shop.path.write_bytes(raw)
+        self.root.for_module('training').begin(ActionPlan('training', 'training_reward', 'single',
+                                                          'training_confirm', '精力', mutating=True))
+        self.root.coffee_reward().begin(ActionPlan('coffee', 'coffee_reward', 'result', 'coffee_claim',
+                                                   '行程', mutating=True))
+        budget = SharedBudget({'共享精力上限': 60, '共享空闲行程上限': 40})
+        budget.check_records(self.root)
+        self.assertTrue(budget.energy.journal_locked and budget.idle_trip.journal_locked)
+        report = self.play(FakeModule('training'))
+        budget.check_records(self.root)
+        self.assertFalse(budget.locked or report.pending or report.verified_count)
+        self.assertNotIn('已锁定', ''.join(budget.summary()))
+        self.assertEqual(shop.path.read_bytes(), raw)
+        self.assertEqual(len(self.archives()), 2)
+
+    def test_extras_only_and_same_round(self):
+        from src.daily_flow.stop_outcome import StopReport
+        scope = self.root.for_module('training')
+        scope.begin(ActionPlan('training', 'training_reward', 'single', 'training_confirm', '未确认', mutating=True))
+        with WindowLeaseManager().acquire() as lease:
+            StopReport.note_start(Mock(within=self.task), self.root, lease)
+        self.assertTrue(scope.path.exists())
+        run = DailyOrchestrator(self.task, [], self.gateway, lease_manager=WindowLeaseManager())
+        report = run.run()
+        self.assertFalse(report.initial_locks or report.pending or scope.path.exists())
+
+    def test_hotel_refresh_keeps_local_lock_until_new_round(self):
         # #352 的付费刷新只约束本局，不能被日常留档解锁，也不阻断无关分项。
         scope = self.root.for_module('hotel_refresh')
         plan = ActionPlan('hotel_refresh', 'refresh', '催化剂选择', '刷新',
@@ -199,8 +321,8 @@ class ContinueTests(unittest.TestCase):
         report = self.play(first)
         self.assertEqual((first.calls, self.next.calls), (1, 1))
         self.assertFalse(report.pending)
-        self.assertFalse(self.archives())
-        self.assertEqual(scope.path.read_bytes(), original)
+        self.assertEqual(self.archives()[0].read_bytes(), original)
+        self.assertFalse(scope.path.exists())
 
     def test_existing_dedicated_review_takes_precedence(self):
         self.task.config['侦探行令'] = True
@@ -212,11 +334,9 @@ class ContinueTests(unittest.TestCase):
         first.check_pending = Mock(return_value=False)
         report = self.play(first)
         first.check_pending.assert_called_once()
-        self.assertEqual(first.calls, 0)
-        self.assertEqual(self.next.calls, 1)
-        self.assertTrue(report.pending)
-        self.assertEqual(old.path.read_bytes(), original)
-        self.assertFalse(self.archives())
+        self.assertEqual((first.calls, self.next.calls), (1, 1))
+        self.assertFalse(report.pending or report.initial_locks)
+        self.assertEqual(self.archives()[0].read_bytes(), original)
 
     def test_stop_during_archive_keeps_original(self):
         scope = self.root.for_module('gift')

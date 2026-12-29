@@ -10,7 +10,7 @@ from src.daily_flow.menu import TODO_LOCKED
 from src.daily import DONE, UNKNOWN, Item, Observation
 from src.daily_flow.contracts import ModuleResult, ModuleStatus
 from src.daily_flow.daily_catalog import EXTRAS, WEEKLY_FULL
-from src.daily_flow.failure import (NO_RECORD_DAILY, PENDING_ACTION, PENDING_KINDS, RETURN_HOME, SETTINGS,
+from src.daily_flow.failure import (GLOBAL_PENDING_ACTION, NO_RECORD_DAILY, PENDING_ACTION, PENDING_KINDS, RETURN_HOME, SETTINGS,
                                     TOTAL_TIMEOUT, UNCLEAR_ACTION, Failure, Kind, ResultView, note_cause, redact,
                                     safe_note, stop_cause, with_claims)
 from src.daily_flow.journal import BLOCKED, classify_block
@@ -272,6 +272,8 @@ def module_failure(report: 'DailyReport', module: ModuleResult) -> Failure:
         if '已发出领取，结果未核验' in note or note.startswith('漫游领取后'):
             return made(Kind.SUBMITTED, '领取已发出，未核验到账', first=first, pending=True)
         return made(Kind.UNCLEAR, '领取结果不明，无法确认是否已发出', first=first, pending=True)
+    if status is ModuleStatus.PARTIAL and module.module_id in report.unconfirmed_modules:
+        return made(Kind.PARTIAL, display_reason(module), '本轮不重试，可在游戏内核对结果')
     doubt = (cause.kind is Kind.UNCLEAR if cause else bool(classify_block(note).kind)) or _unverified_receipts(module)
     if doubt:  # 状态说没有留下记录，但回执没有核验或记录异常：不能说没有提交
         known = stop or (cause and cause.kind is not Kind.UNCLEAR and (cause.kind, cause.reason))
@@ -347,7 +349,7 @@ def report_failure(report: 'DailyReport') -> Failure:
     """
     blocked = blocked_by_previous(report)
     if blocked:
-        return Failure(TASK, '开始前', Kind.NOT_SUBMITTED, report.pending_hint or '上轮操作尚未核验，本轮没有执行任何操作', PENDING_ACTION,
+        return Failure(TASK, '开始前', Kind.NOT_SUBMITTED, report.pending_hint or '上轮操作尚未核验，本轮没有执行任何操作', GLOBAL_PENDING_ACTION,
                        record=classify_block(report.notes[0]).file_name, pending=True)
     items = [item for item in module_failures(report) if not item.quiet]
     started = [item for item in items if item.kind is not Kind.NOT_RUN]
@@ -366,7 +368,7 @@ def report_failure(report: 'DailyReport') -> Failure:
                  if (block := classify_block(part)).file_name}
         named = next(iter(names)) if len(names) == 1 else None
         return Failure(TASK, chosen.step if chosen else '整轮', Kind.UNCLEAR, '存在待核验记录，未确定由哪一项留下',
-                       PENDING_ACTION, first=chosen.brief() if chosen else '', record=named, pending=True)
+                       GLOBAL_PENDING_ACTION, first=chosen.brief() if chosen else '', record=named, pending=True)
     if chosen is not None:
         top = _with_claims(report, chosen, started)
         return replace(top, action=top.suggestion()+report.color_hint) if report.color_hint else top
@@ -476,7 +478,7 @@ class DailyReport:
             self.pending_hint = ''
         self.lock_note = self.pending_hint or '已锁定' + '、'.join(name.removesuffix('记录') for name in self.locks.values())
         self.lock_note += '，其他项目已继续执行' if continued else ''
-        self.notes.append(self.lock_note + '。请在游戏内核对，再到「待核验记录」逐笔归档。')
+        self.notes.append(self.lock_note + '。' + PENDING_ACTION)
 
     def review_later(self):
         """所有记录都能自动核对时，替换刚才 locked 写的人工归档提示。"""

@@ -9,16 +9,16 @@ from functools import wraps
 import re
 
 from src.daily_flow import color_check
-from src.daily_flow.failure import (HOTEL_AGAIN, HOTEL_MORE, NO_RECORD_DAILY, PENDING_ACTION, QUIET_KINDS, SETTINGS,
+from src.daily_flow.failure import (GLOBAL_PENDING_ACTION, HOTEL_AGAIN, HOTEL_MORE, NO_RECORD_DAILY, PENDING_ACTION, QUIET_KINDS, SETTINGS,
                                     Cause, Failure, Kind, _chain, activity_view, error_cause, first_cause,
                                     known_cause, redact, safe_note, stop_cause, with_claims)
-from src.daily_flow.journal import (ActionJournal, PendingOperationError, classify_block, is_pending_block,
+from src.daily_flow.journal import (ActionJournal, PendingOperationError, blocks_all_inputs, classify_block, is_pending_block,
                                     list_pending_records)
 from src.daily_flow.journal_parse import DAILY, LEGACY_ESTATE, VINE_SHOP
 from src.daily_flow.window_retry import INTERRUPTIONS
 
 SHOP = '局内商店'
-SHOP_ACTION = '先在本局商店核对库存和线索，再到主界面左侧「待核验记录」处理这一笔'
+SHOP_ACTION = '看一眼库存和线索就行，这一局不再买东西，助手开下一局就恢复'
 SHOP_NO_RECORD = '没有留下待核验记录；先在本局商店核对库存和线索，再决定是否继续'
 _VINE_START = '停在大世界、主菜单或红藤的关卡选择、牌局画面后再启动'
 # 与咖啡共用的原文在红藤里换成自己的说法：原因 → (原因, 建议)。
@@ -127,7 +127,8 @@ def _sorted_records(run, own):
 
 
 def _with_foreign(found, foreign):
-    return with_claims(found, [Failure(found.task, _owner(record), Kind.UNCLEAR, '', PENDING_ACTION,
+    return with_claims(found, [Failure(found.task, _owner(record), Kind.UNCLEAR, '',
+                                       GLOBAL_PENDING_ACTION if blocks_all_inputs(record) else PENDING_ACTION,
                                        record=record.file_name, pending=True) for record in foreign], False)
 
 
@@ -163,6 +164,9 @@ def _settle(task, outcome, run, step, *, own='', claim=None, wrapper=(), words=N
     if shop is not None and found.step != SHOP:  # 商店结果不明后牌局会继续，不能被后来的结果盖住
         found = with_claims(found, [Failure(task, SHOP, Kind.UNCLEAR, '', SHOP_ACTION, record=shop.file_name,
                                             pending=True)], False)
+    if found.pending and found.record and any(r.file_name == found.record and blocks_all_inputs(r)
+                                               for r in _records(run.journal)):
+        found = replace(found, action=GLOBAL_PENDING_ACTION)
     return _with_foreign(found, foreign)
 
 
@@ -462,7 +466,12 @@ class StopReport:
     within = outcome = None
     evidence = ()  # (信息栏键, 详情里的名称)，写入详情前脱敏
 
-    def note_start(self, journal):
+    def note_start(self, journal, lease=None):
+        if lease is not None and self.within is None and isinstance(journal, ActionJournal):
+            INTERRUPTIONS.clear()
+            filed = journal.file_previous(lease)
+            if filed:
+                self.info_set('上轮记录', ' '.join(record.restart_note for record in filed))
         self._stop_run = Run.begin(journal)
 
     def describe(self, outcome, info, run):

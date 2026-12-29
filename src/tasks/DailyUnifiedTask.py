@@ -537,6 +537,8 @@ class DailyUnifiedTask(BaseSPTask):
             nonlocal last_report
             last_report = rep
             if stage == 'acquired':
+                if self.shared_budget is not None:
+                    self.shared_budget.check_records(journal)
                 _started()
                 return
             if self.shared_budget is not None:
@@ -552,8 +554,6 @@ class DailyUnifiedTask(BaseSPTask):
             self._daily_simple_confirmed = False
             journal = ActionJournal()
             journal.auto_file = not weekly_only
-            if self.shared_budget is not None:
-                self.shared_budget.check_records(journal)
             gateway = ActionGateway(self, journal)
             self.clear_results()
             modules = self.build_modules()
@@ -575,7 +575,7 @@ class DailyUnifiedTask(BaseSPTask):
             orchestrator = DailyOrchestrator(
                 self, modules, gateway, config=config,
                 propagate_exceptions=(FinishedException, TaskDisabledException),
-                on_progress=_on_progress)
+                on_progress=_on_progress, new_round=True)
             report = orchestrator.run()
             last_report = report
             orders = {module.module_id: getattr(module, 'order', 0) for module in modules}
@@ -584,7 +584,7 @@ class DailyUnifiedTask(BaseSPTask):
             through = not more or extras.run(self, report, more)
             if through and more:
                 self.claim_again(config, report, topup=topup)
-            if through and topup and not extras.stopped(report):
+            if through and topup and not extras.stopped(report, daily=self):
                 if not more and defer and topup.total is not None and topup.total < roam_topup.TARGET_POINTS:
                     self.claim_again(config, report, topup=topup, roam_only=True)
                 topup.run(report)
@@ -657,7 +657,7 @@ class DailyUnifiedTask(BaseSPTask):
         module = DailyTraining(target)
         with daily_order.aside(daily):
             run = DailyOrchestrator(daily, [module], ActionGateway(daily, self.checkpoint_journal),
-                                    config=settings, propagate_exceptions=(FinishedException, TaskDisabledException)).run()
+                                    config=settings, new_round=False, propagate_exceptions=(FinishedException, TaskDisabledException)).run()
         report.notes += run.notes
         for module_id in run.unconfirmed_modules:
             report.mark_unconfirmed(module_id)
@@ -665,18 +665,21 @@ class DailyUnifiedTask(BaseSPTask):
         report.verified_count += run.verified_count
         report.returned_home, report.returned_menu = run.returned_home, run.returned_menu
         report.round_stopped |= run.round_stopped
-        if extras.stopped(run):
+        if extras.stopped(run, daily=self):
             report.pending |= run.pending
             report.modules += run.modules
             report.finish(run.overall_status)
             return '历练已停止'
+        if 'training' in run.unconfirmed_modules:
+            report.modules += run.modules
+            report.finish('partial')
         if not run.modules or run.modules[0].status is not ModuleStatus.COMPLETED:
             return display_reason(run.modules[0]) if run.modules else '未开始历练'
         return ''
 
     def claim_again(self, config, report, *, topup=None, roam_only=False):
         """接着跑的任务也会推进足迹和行令，最后再领一次。没有新的可领时，保留前面那次的结果；没领成时两次都写明。"""
-        if INTERRUPTIONS.hard_stop or extras.stopped(report):
+        if extras.stopped(report, daily=self):
             return
         modules = [module for module in self.build_modules() if module.module_id in ('roam', 'detective')
                    and module.module_id not in report.unconfirmed_modules
@@ -690,7 +693,7 @@ class DailyUnifiedTask(BaseSPTask):
         # 补领沿用这轮的日常记录与留档模式，不能另开一套规则。
         journal = getattr(self, 'checkpoint_journal', None) or ActionJournal()
         with daily_order.aside(self):
-            again = DailyOrchestrator(self, modules, ActionGateway(self, journal), config=config,
+            again = DailyOrchestrator(self, modules, ActionGateway(self, journal), config=config, new_round=False,
                                       propagate_exceptions=(FinishedException, TaskDisabledException)).run()
         fine = ModuleStatus.COMPLETED, ModuleStatus.SKIPPED_NO_WORK
         earlier = {module.module_id for module in report.modules if module.status in fine}

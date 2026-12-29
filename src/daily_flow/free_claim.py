@@ -78,7 +78,7 @@ class ReviewTask:
             raise RuntimeError(INTERRUPTIONS.hard_stop or INTERRUPTIONS.blocked)
         day = self.match['day']
         if not self.reason or not same_day(record, day):
-            add_note(f'{record.title}的账号、游戏日或领取结果未确认，记录保留。')
+            add_note(f'{record.title}的账号、游戏日或领取结果没有核对上。')
             return False
         if gateway.expired() or self.journal.has_pending() or not self.unchanged():
             return False

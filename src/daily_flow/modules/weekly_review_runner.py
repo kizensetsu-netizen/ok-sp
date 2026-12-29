@@ -1663,7 +1663,7 @@ class WeeklyReviewModule:
         shared_note = ''
         if shared is not None:
             shared_note = (f'；共享精力预算已核验本笔扣费 {panel.cost}'
-                           f'（累计已核验 {shared.spent}、剩余额度 {shared.remaining}）')
+                           f'（累计已核验 {shared.spent - shared.unverified}、剩余额度 {shared.remaining}）')
         return self._result(
             ModuleStatus.COMPLETED,
             f'已领取周本奖励并确认返回大世界（面板点击前精力 {panel.energy}、'

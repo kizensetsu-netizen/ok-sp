@@ -303,7 +303,7 @@ class CoffeeRunTests(unittest.TestCase):
         self.assertEqual(self.clicks, [])
         self.assertIn('｜提交结果不明：领奖过程中断，无法确认是否已点击', line)
         self.assertNotIn('已提交', line)
-        self.assertIn('先在游戏内核对，再到主界面左侧「待核验记录」处理这一笔，核对前不要重复领取', line)
+        self.assertIn('不用手动归档，下次运行照常做', line)
 
     def test_record_kept_by_a_failed_journal_write_is_still_reported(self):
         def on_click(key):
@@ -437,14 +437,13 @@ class CoffeeRunTests(unittest.TestCase):
         self.assertIn('未提交', line)
         self.assertEqual(self.shown[-1].record, vine.path.name)
 
-    def test_existing_record_blocks_and_points_to_the_manager(self):
-        self.journal.coffee_reward().begin(ActionPlan('coffee', 'coffee_reward', 'result', 'coffee_claim', '行程',
-                                                      mutating=True))
-        line = self.go(self.task([], {'领取次数': 1}), PendingOperationError)
-        self.assertIn('daily-pending-coffee.json', str(self.error))  # #143 靠原文定位，不改写
-        self.assertIn('· 启动阶段｜未提交：已有操作尚未核验', line)
-        self.assertIn('「待核验记录」', line)
-        self.assertNotIn(str(self.dir), line)
+    def test_existing_coffee_record_allows_new_run(self):
+        coffee = self.journal.coffee_reward()
+        coffee.begin(ActionPlan('coffee', 'coffee_reward', 'result', 'coffee_claim', '行程', mutating=True))
+        task = self.task(self.paid_states(), {'领取次数': 1}, [self.READY] * 3 + [self.PAID])
+        self.assertIn('已核验 1/1 次', self.go(task))
+        self.assertIn('按已经扣过算', task.info['上轮记录'])
+        self.assertFalse(coffee.path.exists())
 
     def test_unknown_error_stays_unknown(self):
         def check():

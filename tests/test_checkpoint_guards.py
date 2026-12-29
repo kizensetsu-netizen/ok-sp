@@ -90,6 +90,10 @@ class CheckpointGuardTests(unittest.TestCase):
             for evidence in (dict(journal=self.journal), dict(live_pending_records=['training'])):
                 plan = self.plan(mode, **evidence)
                 self.assertTrue(plan.allowed)
+                if mode == 'new_round':
+                    self.assertEqual(plan.runnable_module_ids, self.order)
+                    self.assertFalse(plan.blocked_pending_modules)
+                    continue
                 self.assertEqual(plan.blocked_pending_modules, ('training', 'extra_hotel'))
                 self.assertEqual(plan.runnable_module_ids, ('estate', 'mail', 'extra_coffee', 'extra_vine'))
         self.assertEqual(journal.path.read_bytes(), raw)
