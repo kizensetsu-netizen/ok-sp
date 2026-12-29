@@ -543,7 +543,7 @@ class HomeTests(unittest.TestCase):
 @unittest.skipUnless(HAS_OK, '需要 OK 和 numpy')
 class ClaimAgainTests(unittest.TestCase):
     """都做完以后，足迹和侦探行令再领一次，结果并进同一份报告。"""
-    def play(self, second, *, extras_done=True, **config):
+    def play(self, second, *, extras_done=True, setup=None, **config):
         from src.tasks import DailyUnifiedTask as module
         INTERRUPTIONS.clear()
         task, rounds = module.DailyUnifiedTask(executor=MagicMock(), app=None), []
@@ -554,12 +554,50 @@ class ClaimAgainTests(unittest.TestCase):
 
         def orchestrator(daily, modules, *args, **kwargs):
             rounds.append(([m.module_id for m in modules], getattr(daily, 'daily_aside', False)))
+            if setup and len(rounds) == 1:
+                args[0].journal.assert_clear = lambda: None
+                setup(task, rounds)
             return NS(run=lambda: first if len(rounds) == 1 else second)
         with patch.object(module, 'DailyOrchestrator', orchestrator), patch.object(module.og, 'my_app', MagicMock(), create=True), \
              patch.object(module, 'ActionJournal'), patch.object(module.DailyUnifiedTask, 'check_runtime'), \
              patch.object(module.extras, 'run', return_value=extras_done):
             task.run()
         return rounds, first, dict(task.info)
+
+    def test_interrupted_put_back_after_last_claim_keeps_completion(self):
+        from src.daily_flow import battle_mode as mode
+        from src.daily_flow.window_retry import hard_stop
+        from src.tasks.DailyUnifiedTask import HEADLINE
+        done = ModuleStatus.COMPLETED
+        _, original, baseline = self.play(self.later(done, done))
+        for key in ('F10', '左键'):
+            reached = []
+
+            def setup(task, rounds):
+                task._restore_mode = 7
+                task.start_time = object()
+                task.executor.paused = False
+                task.executor.exit_event.is_set.return_value = False
+                task.executor.exit_after_task = False
+
+                def check():
+                    reached.append(len(rounds))
+                    if key == 'F10':
+                        task._f10_run = task.start_time
+                        mode.check_key_runtime(task)
+                    raise hard_stop(key)
+
+                native = NS(identity=7, check=check, hwnd_window=NS(visible_monitors=[]))
+                task.executor.interaction.foreground_input.return_value = native
+
+            with patch('src.daily_flow.player_input.PlayerInput') as listen:
+                listen.return_value.__enter__.return_value.any_input = False
+                rounds, report, info = self.play(self.later(done, done), setup=setup, **{mode.RESTORE: True})
+            self.assertEqual(reached, [2])
+            self.assertEqual(report.overall_status, 'completed')
+            self.assertEqual(info[HEADLINE], baseline[HEADLINE])
+            self.assertEqual(info['操作模式'], mode.REMINDER)
+            self.assertIsNone(INTERRUPTIONS.hard_stop)
 
     def later(self, roam, detective):
         report = DailyReport.create().finish('completed')

@@ -88,3 +88,44 @@ class BattleModeTest(unittest.TestCase):
         with patch('src.daily_flow.battle_mode.monotonic',side_effect=lambda:now[0]), self.assertRaises(RuntimeError):
             switch_mode(lambda:next(screens,None),send,lambda t:now.__setitem__(0,now[0]+t))
         send.assert_called_once_with('pick_simple',(1630,708))
+
+    def test_restore_requires_selected_simple_and_unique_classic(self):
+        seen = {'title', 'battle_title', 'mode_row', 'simple', 'classic_selected',
+                'simple_option', 'checked', 'empty', 'close'}
+
+        def hit(name, *args):
+            return (1630, 630) if name.removeprefix('settings_') in seen else None
+
+        self.assertEqual(classify(hit, restore=True), ('pick_classic', (1630, 630)))
+        for key in sorted(seen):
+            seen.remove(key)
+            self.assertIsNone(classify(hit, restore=True))
+            seen.add(key)
+
+    def test_restore_only_after_confirmed_change(self):
+        changed = Mock()
+        self.simulate(['menu', 'simple', 'menu'], changed_to_simple=changed)
+        changed.assert_not_called()
+        self.simulate(['classic', 'pick_simple', 'simple', 'menu'], changed_to_simple=changed)
+        changed.assert_called_once_with()
+        path = ['world', 'menu', 'settings', 'open_simple', 'pick_classic', 'close_classic', 'menu', 'world']
+        self.assertEqual(self.simulate(path, restore=True), path[:-1])
+        for page in ('in_combat', 'open_simple', 'settings'):
+            with self.assertRaises(RuntimeError):
+                self.simulate([page], restore=True)
+
+    def test_no_attempt_after_takeover_or_window_change(self):
+        from src.daily_flow import battle_mode as mode
+        from src.daily_flow.window_retry import INTERRUPTIONS
+        for identity, stop, motion in ((8, None, False), (7, 'F10', False), (7, None, True)):
+            task = Mock(_restore_mode=7, config={mode.RESTORE: True}, paused=False)
+            task.executor.exit_event = None
+            task.executor.paused = False
+            with (patch.object(INTERRUPTIONS, 'hard_stop', stop),
+                  patch('src.daily_flow.player_input.PlayerInput') as listener,
+                  patch.object(mode, 'ensure_simple') as switch):
+                listener.return_value.__enter__.return_value.any_input = motion
+                mode.put_back(task, Mock(identity=identity, is_child_session=False), Mock(), Mock())
+                mode.put_back(task)
+                switch.assert_not_called()
+                task.info_set.assert_called_once_with('操作模式', mode.REMINDER)

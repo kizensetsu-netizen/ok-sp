@@ -188,7 +188,7 @@ class DailyUnifiedTask(BaseSPTask):
             self, [training_run.training_options.AUTO],
             [WEEKLY_TOGGLE, '城市地产', estate_assist.ENABLED,
              '邮件', '声望奖励', '成就奖励', '城中漫游/足迹', '侦探行令', gift_plan.ENABLED, combat.ATTACK, combat.OPTIONAL['parry'],
-             combat.OPTIONAL['dodge'], combat.FINISH, *extras.TASKS, '保存执行报告', training_run.RATE, training_run.BUDGET,
+             combat.OPTIONAL['dodge'], combat.FINISH, battle_mode.restore_option(self), *extras.TASKS, '保存执行报告', training_run.RATE, training_run.BUDGET,
              training_run.RESERVE, energy_refill.LIMIT, reward_budget.ENABLED, consumption.TRAIN_MODE_KEY,
              consumption.EDIT_TRAIN_PLAN_KEY, consumption.TRAIN_PREVIEW_KEY, TIMEOUT, weekly_review.LEDGER_UI_KEY],
             descriptions={reward_budget.ENABLED: reward_budget.DESCRIPTION,
@@ -519,6 +519,7 @@ class DailyUnifiedTask(BaseSPTask):
         if not recorder.try_begin():
             self.log_warning('已有正在执行的一键日常，跳过重复启动以保护旧断点', screenshot=False)
             return
+        battle_mode.begin(self)
         last_report = None
         journal = None
 
@@ -600,6 +601,10 @@ class DailyUnifiedTask(BaseSPTask):
             # 构建期跳过项、追加任务与最后一轮领完后，以最终逐项结果复核整轮完成状态。
             if report.reconcile_completion():
                 recorder.on_progress(report)
+            if through and report.overall_status == 'completed' and not report.round_stopped and not report.pending:
+                battle_mode.put_back(self, journal=journal)
+            else:
+                battle_mode.put_back(self)
             self.show_results(report)
         except BaseException as exc:
             if last_report is not None:
@@ -608,6 +613,7 @@ class DailyUnifiedTask(BaseSPTask):
                 recorder.on_progress(last_report, exc=exc)
             raise
         finally:
+            battle_mode.put_back(self)
             self._result_frames = None
             self._started_extras = None
             self._extra_started = None

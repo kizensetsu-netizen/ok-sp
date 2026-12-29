@@ -55,7 +55,8 @@ def make(name):
     from src.tasks.GatherTask import GatherTask
     from src.tasks.StreetHuntTask import StreetHuntTask
     from src.tasks.TrainingTask import TrainingTask
-    cls = {'DailyUnifiedTask': DailyUnifiedTask, 'CombatTask': CombatTask, 'TrainingTask': TrainingTask,
+    from src.tasks.WeeklyReviewTask import WeeklyReviewTask
+    cls = {'WeeklyReviewTask': WeeklyReviewTask, 'DailyUnifiedTask': DailyUnifiedTask, 'CombatTask': CombatTask, 'TrainingTask': TrainingTask,
            'CoffeeTask': CoffeeTask, 'VineTask': VineTask, 'HotelTask': HotelTask, 'BountyTask': BountyTask,
            'StreetHuntTask': StreetHuntTask, 'GatherTask': GatherTask}[name]
     return cls(executor=SimpleNamespace(scene=None), app=None)
@@ -100,6 +101,14 @@ class LayoutTests(unittest.TestCase):
                 for key in keys:
                     self.assertTrue(key in common or key == ADVANCED or key in folded or key in nested, key)
                 self.assertFalse(set(common) & set(folded))
+
+    def test_restore_classic_is_optional_for_tasks_switching_mode(self):
+        from src.daily_flow.battle_mode import RESTORE
+        for name in ('DailyUnifiedTask', 'TrainingTask', 'CombatTask', 'BountyTask', 'HotelTask', 'StreetHuntTask', 'WeeklyReviewTask'):
+            task = make(name)
+            self.assertIs(task.default_config[RESTORE], False)
+            self.assertIn(RESTORE, task.advanced_keys)
+            self.assertLessEqual(len(task.config_description[RESTORE]), 36)
 
     def test_table_items_land_in_advanced(self):
         vine_plan = __import__('src.daily_flow.modules.vine_plan', fromlist=['POLICY_OPTION'])

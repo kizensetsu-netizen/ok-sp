@@ -1,4 +1,5 @@
 """自动刷狼人独立入口。只抓时什么都不花；设了领取次数才花空闲行程领古董币。"""
+from src.daily_flow import battle_mode
 from src import task_settings
 from src.daily_flow import minimap_lock, stop_outcome
 from src.daily_flow.modules import combat, street_hunt
@@ -30,7 +31,7 @@ class StreetHuntTask(CombatTask):
         common = [*street_hunt.DEFAULTS, minimap_lock.ALLOW]
         fighting = [key for key in self.default_config if key not in common and not key.startswith('_')]
         task_settings.arrange(
-            self, common, fighting,  # 怎么打沿用自动战斗的设置，平时不用改，收在高级里
+            self, common, [*fighting, battle_mode.restore_option(self)],  # 怎么打沿用自动战斗的设置，平时不用改，收在高级里
             descriptions={**combat.DESCRIPTIONS, **street_hunt.DESCRIPTIONS, TIMEOUT: '一场战斗最多打多久。',
                           minimap_lock.ALLOW: minimap_lock.DESCRIPTION},
             tips={**combat.TIPS, minimap_lock.ALLOW: minimap_lock.TIP})

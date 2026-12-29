@@ -193,6 +193,60 @@ class PendingStartTests(RunCase):
 
 
 class CombatTests(RunCase):
+    def test_interrupted_restore_preserves_original_conclusion(self):
+        from src.daily_flow import battle_mode as mode
+        from src.daily_flow.window_retry import hard_stop
+
+        def attempt(entry, reason, interruption):
+            INTERRUPTIONS.clear()
+            self.shown.clear()
+            task = self.make('CombatTask' if entry == 'combat' else 'TrainingTask', **{
+                mode.RESTORE: bool(interruption), tr.ALLOW: True, tr.BUDGET: 120,
+                tr.TARGET: '日常筹备', '日常筹备': A, '按培养目标选副本': False,
+                tq.ENABLE: entry == 'queue', tq.QUEUE: [queues.item(A, 1)]})
+            task.start_time, task.sleep = object(), lambda seconds: None
+            reached = []
+
+            def run(*args, **kwargs):
+                if interruption:
+                    task._restore_mode = 7
+                INTERRUPTIONS.blocked = '已恢复的遮挡'
+                if reason:
+                    raise RuntimeError(reason)
+                return '已识别目标完成，已停止单场任务'
+
+            def check():
+                reached.append((len(self.shown), len(self.window.visible_monitors)))
+                if interruption == 'mouse':
+                    raise hard_stop('检测到按键或鼠标按下（左键）')
+                if interruption == 'error':
+                    raise RuntimeError('窗口失焦')
+                task._f10_run = task.start_time
+                mode.check_key_runtime(task)
+
+            native = NS(hwnd_window=self.window, identity=7, check=check)
+            self.bind(task, native, NS(check_enabled=lambda **kw: None, feature_set=None, next_frame=None))
+            task.run_flow = run
+            with (patch('src.daily_flow.player_input.PlayerInput') as listen,
+                  patch.object(tr, 'run_training', run), patch.object(tq, 'run_queue', run)):
+                listen.return_value.__enter__.return_value.any_input = False
+                line = self.finish(task, RuntimeError if reason else None)
+            if reason:
+                self.assertEqual(str(self.error), reason)
+            if interruption:
+                self.assertEqual(reached, [] if reason else [(0, 1)])
+                self.assertIsNone(INTERRUPTIONS.hard_stop)
+                self.assertEqual(task.info['操作模式'], mode.REMINDER)
+                self.assertEqual(line, task.outcome.headline())
+            return line
+
+        for entry in ('combat', 'single', 'queue'):
+            for reason in (None, '限时战斗任务达到总超时', '页面已切换，未发送历练操作'):
+                original = attempt(entry, reason, None)
+                for interruption in ('f10', 'mouse', 'error'):
+                    with self.subTest(entry=entry, reason=reason, interruption=interruption):
+                        self.assertEqual(attempt(entry, reason, interruption), original)
+
     def fight(self, sequence='30A', **options):
         """用 tests/test_combat_entries.py 的画面和按键替身，但从 CombatTask.run 进入。"""
         real = combat.run_combat
