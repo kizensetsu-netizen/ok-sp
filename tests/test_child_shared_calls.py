@@ -230,7 +230,7 @@ def nothing():
 
 
 PRESS = {'f2': lambda driver: driver.send_key('f2', down_time=.06),
-         '1': lambda driver: driver.activity_keys(('1',), .06, nothing)}
+         **{key: lambda driver, key=key: driver.activity_keys((key,), .06, nothing) for key in ('1', 'v', 'm')}}
 
 
 class MethodTests(ChildCase):
@@ -266,7 +266,7 @@ class MethodTests(ChildCase):
                 act()
         self.assertEqual(agent.calls, [])
 
-    def test_f2_and_1_are_pressed_once_and_a_manual_press_stops(self):
+    def test_watched_keys_are_pressed_once_and_a_manual_press_stops(self):
         for key, press in PRESS.items():
             with self.subTest(key):
                 agent, driver = self.make(Agent())

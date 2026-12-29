@@ -64,6 +64,11 @@ def can_climb(frame, task):
     return region_is(frame, task, (1768, 895, 1819, 925), '翻越')
 
 
+def mounted(frame, task):
+    """骑着马：右下角 V 键左边写「下马」。飞着的时候这一行低一格。"""
+    return any(region_is(frame, task, (1768, y, 1843, y+31), '下马') for y in (853, 895))
+
+
 def page(frame, task):
     """城中动向、万能事务或高危人员地图；其他画面为 None。"""
     words = ''.join(text for text, _ in read(frame, task, TITLE_AREA))
@@ -122,10 +127,10 @@ def offset(here, there):
     return round((there.x-here.x)/METRES), round((there.y-here.y)/METRES)
 
 
-def clear(x, y, panel):
-    """地图上这个位置点得到图标。panel：右侧的说明开着。"""
+def clear(x, y, panel, inside=0):
+    """地图上这个位置点得到图标。panel：右侧的说明开着。inside：离边上至少还有多少像素。"""
     left, top, right, bottom = CLEAR
-    return left <= x <= (ABOVE_PANEL if panel else right) and top <= y <= bottom
+    return left+inside <= x <= (ABOVE_PANEL if panel else right)-inside and top+inside <= y <= bottom-inside
 
 
 def loot(frame, task):

@@ -989,7 +989,7 @@ class LiveInput(PynputInteraction):
         elif keys in (('f',), ('1',), ('2',), ('3',)):
             allowed = (seconds == .06 and release_when is None
                        or keys == ('f',) and seconds == 2.2 and callable(release_when))  # QTE 按住
-        elif keys == ('esc',):
+        elif keys in (('esc',), ('v',), ('m',)):
             allowed = seconds == .06 and release_when is None
         elif keys in (('a',), ('d',)):
             allowed = seconds == .12 and release_when is None
@@ -1058,6 +1058,8 @@ class LiveInput(PynputInteraction):
             manual = (32, 65, 68, 70, 87, 83) if keys == ('s',) else (32, 65, 68, 70, 87)
         if keys in (('1',), ('2',), ('3',), ('f',)):
             manual += (49, 50, 51, 16, 17, 18)
+        elif keys in (('v',), ('m',)):
+            manual += (86, 77)
         if any(win32api.GetAsyncKeyState(k) & 0x8000 for k in manual):
             raise RuntimeError('检测到手动按键，停止活动输入')
         from src.daily_flow.key_runtime import hold_keys

@@ -78,6 +78,12 @@ class ReadingTests(unittest.TestCase):
                 self.words = [(word, 1794, 911), ('翻越', 1794, 870)]
                 self.assertEqual(street_ui.can_climb(frame, self.task), expected)
 
+    def test_dismount_prompt_on_ground_and_in_the_air(self):
+        for y, text, expected in ((869, '下马', True), (911, '下马', True), (953, '下马', False),
+                                  (869, '上马', False), (911, '翻越', False)):
+            self.words = [(text, 1800, y)]
+            self.assertEqual(street_ui.mounted(self.frame, self.task), expected)
+
     def test_pages_on_the_way_and_where_to_click(self):
         self.assertIsNone(self.page())
         self.assertEqual(self.page(('城中动向', 180, 60)), street_ui.CITY)
@@ -641,7 +647,8 @@ class Street:
                         can_expose=lambda frame: frame.ready, targeted=lambda frame: frame.marked)),
             (hunt.combat, dict(run_combat=self.combat, _controller=lambda native, guard: None)),
             (hunt.fight_icon, dict(visible=lambda frame: frame.page == 'fight')),
-            (street_ui, dict(page=lambda frame, task: pages.get(frame.page), onward=lambda frame, task, here: (1000, 500),
+            (street_ui, dict(mounted=lambda frame, task: False,
+                             page=lambda frame, task: pages.get(frame.page), onward=lambda frame, task, here: (1000, 500),
                              ready=lambda frame, task, shown: frame.page == 'map' and self.panel == shown and self.now >= self.hazy,
                              balance=lambda frame, task, area=None: Balance(self.trips, self.cap) if frame.page == ('offer' if area else 'city') else None,
                              spot=lambda frame, task: self.panel if frame.page == 'map' else None,
@@ -946,6 +953,58 @@ class FlowTests(Records):
                 street.x, street.y = SPOTS[0].x+30, SPOTS[0].y-60
                 self.assertIsNotNone(run.approach(SPOTS[0].reach))
                 self.assertEqual(ready.call_count, walks)
+
+    def test_get_off_before_walking_and_after_a_late_jump(self):
+        street = Street()
+        street.x, street.y = street.tracked.x, street.tracked.y+60
+        riding, events = True, []
+
+        def keys(keys, seconds, guard, release_when=None):
+            nonlocal riding
+            if keys == ('v',):
+                self.assertEqual((street.held, seconds, release_when), (None, .06, None))
+                guard()
+                self.assertTrue(riding)
+                events.append('下马')
+                riding = False
+                return
+            self.assertFalse(riding)
+            if keys == ('space',):
+                self.assertGreater(street.now, 3)
+                events.append('跳')
+                riding = True
+                street.walls.clear()
+            street.keys(keys, seconds, guard, release_when)
+
+        x, y = street.x, street.y       # 四面有墙，只能跳出去
+        street.walls = [(x-6, y-21, x+6, y-20), (x-6, y-20, x-4, y+4), (x+4, y-20, x+6, y+4), (x-6, y+3, x+6, y+4)]
+        with stage(street) as native, patch.object(street_ui, 'mounted', lambda *_: riding):
+            native.activity_keys = keys
+            self.assertEqual(self.hunter(street, native).approach(12), 0)
+        self.assertEqual(events, ['下马', '跳', '下马'])
+        self.assertIsNone(street.held)
+
+    def test_get_off_stops_if_both_presses_fail(self):
+        street = Street()
+        pressed = []
+        with stage(street) as native, patch.object(street_ui, 'mounted', lambda *_: True):
+            native.activity_keys = lambda keys, seconds, guard: pressed.append((keys, seconds))
+            with self.assertRaisesRegex(RuntimeError, '骑着马下不来，已停下'):
+                self.hunter(street, native).approach(12)
+        self.assertEqual(set(pressed), {(('v',), .06)})
+        self.assertIn(len(pressed), range(5, 10))       # 约十二秒，每一秒半按一次
+
+    def test_get_off_does_not_press_again_on_an_unknown_page(self):
+        street = Street()
+        pressed = []
+        def press(keys, seconds, guard):
+            pressed.append(keys)
+            street.page = 'menu'
+        with stage(street) as native, patch.object(street_ui, 'mounted', lambda *_: True):
+            native.activity_keys = press
+            with self.assertRaisesRegex(RuntimeError, '骑着马下不来，已停下'):
+                self.hunter(street, native).approach(12)
+        self.assertEqual(pressed, [('v',)])
 
     def test_a_moved_mouse_is_noticed_and_made_good(self):
         """玩家动过鼠标，下一次转会转过头：看得出真的转了多少，大转补回来；再下一次转之前先让游戏恢复、重新量。"""

@@ -214,7 +214,7 @@ class DeskTests(unittest.TestCase):
                     keys = [f.key for f in self.desk.cards.body.fields]
                     self.assertTrue(keys)
                     self.assertLessEqual(set(keys), {*task.config, *task.config_type})
-                    self.assertEqual('允许自动修改小地图锁定' in keys, name in ('StreetHuntTask', 'BountyTask', 'GatherTask'))
+                    self.assertEqual('允许自动修改小地图锁定' in keys, name in ('StreetHuntTask', 'BountyTask', 'GatherTask', 'HerdTask'))
 
     def test_weekly_review_page_shows_its_own_settings(self):
         from src.daily_flow import consumption_plan as cp

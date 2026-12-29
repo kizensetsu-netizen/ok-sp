@@ -235,9 +235,11 @@ class BountyRun(PageRun):
             confirm = self.act(lambda: self.click('goto', point), self.offered, asked, '点了「前往」没有出现确认框')
             self.act(lambda: self.click('confirm', confirm), asked, lambda frame: asked(frame) is None, '点了「确认」没有反应')
             again = lambda frame: ui.nearer(frame, self.task)
-            buttons = self.wait(again, 1.5)
-            if buttons:
-                return self.already_near(again, *buttons)
+            # 第二个提示框有时要两秒多才出来，和回到大世界一起等
+            after = self.wait(lambda frame: again(frame) or bool(self.world(frame)), 60, '传送后没有回到大世界')
+            if after is not True:
+                self.already_near(again, *after)
+            return
         else:
             self.act(lambda: self.click('travel', point), self.offered, lambda frame: self.offered(frame) is None, '点了「快速移动」没有反应')
         self.wait(self.world, 60, '传送后没有回到大世界')

@@ -77,6 +77,23 @@ class PcCycleTests(unittest.TestCase):
             self.assertEqual(read_pc(frame, self.task, None, 'mail'), Snapshot('reward_unread', payload=('邮件',)))
             confirm.assert_not_called()
 
+    def test_tab_on_horseback_confirms_home_and_rules_out_title(self):
+        import numpy as np
+        from src.title_readonly import title_screen
+        frame = np.zeros((1080, 1920, 3), np.uint8)
+        frame[:100] = 120
+        seen = {'sp_auto_hud_h', 'sp_auto_hud_alt'}
+        def find(_, features, spec, threshold):
+            if spec.name in seen or (spec.name == 'sp_auto_hud_tab' and
+                                     spec.region[1] <= 984/1080 and spec.region[3] >= 1008/1080):
+                return (1842, 996)
+        with patch('src.daily_flow.modules.pc_ui.unique_hit', find):
+            self.assertEqual(read_pc(frame, self.task, None, 'mail'), self.home)
+        seen.clear()
+        self.task.executor = SimpleNamespace(feature_set=object())
+        with patch('src.daily_flow.template_match.unique_hit', find):
+            self.assertEqual(title_screen(frame, self.task), ('game', ()))
+
     def run_screens(self, module, *screens):
         state = iter(screens)
         self.current = next(state)

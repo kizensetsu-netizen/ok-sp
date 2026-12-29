@@ -57,6 +57,7 @@ class CoreTests(unittest.TestCase):
             ['src.tasks.BountyTask', 'BountyTask'],
             ['src.tasks.StreetHuntTask', 'StreetHuntTask'],
             ['src.tasks.GatherTask', 'GatherTask'],
+            ['src.tasks.HerdTask', 'HerdTask'],
             ['src.tasks.GachaTask', 'GachaTask']])
         self.assertEqual(build_config('test.exe', diagnostics=True)['onetime_tasks'], [
             ['src.tasks.ConnectionCheckTask', 'ConnectionCheckTask'],

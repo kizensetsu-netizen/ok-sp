@@ -54,6 +54,7 @@ CALLS = {'src/tasks/CombatTask.py': (['self', *COMMON], {}),
              'player': 'hotel_fight.RoomPlayer(boss, task, support)'}),
          'src/tasks/AssistTask.py': (['self', *COMMON], {**STREET, 'person': 'player', 'on_mode': 'self.on_combat_mode'}),
          'src/daily_flow/modules/bounty.py': (MEMBERS, STREET),
+         'src/daily_flow/modules/herd.py': (['self.task', *MEMBERS[1:]], {**STREET, 'person': 'self.person', 'watch': 'drops.watch'}),
          'src/daily_flow/modules/street_hunt.py': (MEMBERS, {**STREET, 'person': 'self.person'})}
 
 

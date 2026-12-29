@@ -5,6 +5,15 @@ from src.daily_flow.battle_mode import classify, switch_mode
 
 
 class BattleModeTest(unittest.TestCase):
+    def test_tab_one_row_higher_on_horseback(self):
+        seen = {'hud_h', 'hud_esc'}
+        def hit(name, x, y, r, b, threshold):
+            if name in seen or name == 'hud_tab' and y <= 984 and b >= 1008:
+                return (1842, 996)
+        self.assertEqual(classify(hit), ('world', None))
+        seen.remove('hud_h')
+        self.assertIsNone(classify(hit))
+
     def test_dropdown_requires_current_and_both_confirmations(self):
         seen = {'title','battle_title','mode_row','classic_current','classic_selected',
                 'simple_option','checked_upper','empty_lower','close'}
