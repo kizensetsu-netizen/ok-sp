@@ -4,7 +4,7 @@ from typing import NamedTuple
 MANUAL, PAGE, ASSIST = '手动', '专页', '常驻'
 TOOL, BACKGROUND, LAUNCH = '诊断', '后台', '启动'
 DAILY, GROW, COINS, REST, LIVE = '日常', '角色培养', '古董币获取', '其他任务', '实时辅助'
-STOP_TIP = '按住 F10 停止'
+STOP_TIP = '按 F10 停止'
 ADVANCED = '高级设置'  # 任务共用的折叠开关，配置读写时忽略。
 
 

@@ -1,6 +1,6 @@
 """实时辅助：开着就一直看画面，出现战斗、剧情或地图上点开的地点才动手，结束后继续等。
 
-玩家动键盘或鼠标就让开，松手约一秒后再接手。只在游戏窗口位于前台时工作；F10 停止全部实时辅助。"""
+玩家动键盘或鼠标就让开，松手约一秒后再接手。只在游戏窗口位于前台时工作；按 F10 停止全部实时辅助。"""
 
 from ok import TriggerTask
 from ok.ui.qt.kit import icon
@@ -170,7 +170,7 @@ class CombatAssist(FightAssist, CombatTask):
         self.name = '自动战斗（常驻）'
         self.description = '开着时，看到战斗就自动打，打完继续等。你持续操作（按住、连按或转视角）就让开，误碰一两下不停；松手约一秒后接着打。'
         self.instructions = ('副本、剧情和街头揭发后的战斗都认；观察路人和按「揭发」仍由你来。'
-                             '没看到简化模式会提醒，默认打完回到大世界后去设置里打开。长按 F10 停止。'
+                             '没看到简化模式会提醒，默认打完回到大世界后去设置里打开。按 F10 停止。'
                              '开启「优先后台输入（PostMessage，实验）」后可在游戏失焦时后台出招。')
         self.default_config[BG_INPUT] = False
         self.default_config[AUTO_SIMPLE] = True
@@ -394,7 +394,7 @@ class TravelAssist(Assist, BaseSPTask):
         self.description = ('在地图上点一下传送点，自动点「快速移动」。点任务点等不能直接传送的地点时，'
                             '自动点「前往」并确认，传到最近的思维图钉。')
         self.instructions = ('「前往」会按游戏规则把追踪目标换成这个地点。只想看地点说明时请先关掉这一项。'
-                             '同一个地点只处理一次，取消后不会再点。长按 F10 停止。')
+                             '同一个地点只处理一次，取消后不会再点。按 F10 停止。')
         self.trigger_interval = .02
         self._travel, self._target = map_travel.Travel(), None
 

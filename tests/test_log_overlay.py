@@ -151,9 +151,10 @@ class AlertTests(unittest.TestCase):
             GetWindowThreadProcessId=lambda h: (1, os.getpid() if h == self.OURS else 1))))
         self.enterContext(patch.object(lo.time, 'monotonic', lambda: self.now))
         self.enterContext(patch.object(lo, '_alert', ((), 0.)))
-        self.enterContext(patch('src.overlay_keys.running_task', return_value=None))
+        self.running = self.enterContext(patch('src.overlay_keys.running_task', return_value=None))
         self.enterContext(patch('src.overlay_keys.assisting', return_value=False))
-        keys = SimpleNamespace(opening=lambda: False, next_name=lambda: '一键日常')
+        keys = self.keys = Hotkeys(Mock(), lambda: self.switch)
+        keys.next_name = lambda: '一键日常'
         self.widget = lo._build_widget(lambda: self.GAME, lambda: self.switch, keys)
         self.widget.timer.stop()
         self.addCleanup(self.widget.deleteLater)
@@ -161,6 +162,31 @@ class AlertTests(unittest.TestCase):
     def look(self):
         self.widget.follow()
         return self.widget.isVisible()
+
+    def test_f10_header(self):
+        self.assertLessEqual(self.widget.timer.interval() + 40, 200)
+        self.running.return_value = object()
+        self.assertEqual(self.widget._hint()[1][0][1], '按 F10 停止')
+        self.keys.asked = self.now - 1
+        self.keys.stop_feedback = (self.now, None)
+        self.assertFalse(self.look())
+        self.switch = True
+        self.client = (1920, 1080)
+        self.assertTrue(self.look())
+        self.assertEqual(self.widget._hint()[0], '正在停下…')
+        self.now += 2
+        self.assertEqual(self.widget._hint()[0], '正在停下…')
+        self.running.return_value = None
+        self.keys.stop_feedback = (self.now - 2, self.now)
+        self.assertFalse(self.keys.opening())
+        self.assertEqual(self.widget._hint()[0], '已停止')
+        self.now += 2
+        self.assertEqual(self.widget._hint()[1][0][1], '长按 F10 开始')
+        self.keys.logic.since = self.now
+        self.now += .3
+        self.assertIn('%', self.widget._hint()[0])
+        self.now += .31
+        self.assertEqual(self.widget._hint()[0], '松开即可开始')
 
     def test_shown_although_the_switch_is_off_and_gone_when_it_expires(self):
         self.assertFalse(self.look())

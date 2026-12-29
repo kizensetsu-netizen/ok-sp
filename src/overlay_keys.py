@@ -1,4 +1,4 @@
-"""日志小窗的快捷键：长按 F10 开启，按 F10 结束，F8 关闭或重新打开小窗。
+"""日志小窗的快捷键：长按 F10 开始，按 F10 停止，F8 关闭或重新打开小窗。
 
 只在游戏或助手窗口位于前台时响应；小窗关着时 F10 只用来停止，不开启任务。没有任务在跑时，开启的是最近用过的那项：某个任务，或实时辅助。
 记住本轮按下的 F10，交给任务自己检查，同时停掉实时辅助，避免任务刚停又被接手。"""
@@ -259,6 +259,7 @@ class Hotkeys:
         self.enabled = enabled  # 小窗是否打开
         self.last = None        # 最近用过的任务；None 表示实时辅助（没打开任何一项时用一键日常）
         self.stopping = False
+        self.stop_feedback = None  # 仅供小窗显示，不参与按键判断
         self.f10_held = False
         self.asked = 0.         # 上次要求开启的时刻，供小窗立刻显示「正在开启」
         self.quick_logic = QuickToggleLogic()
@@ -291,6 +292,8 @@ class Hotkeys:
 
     def opening(self):
         """按过开启、但任务或实时辅助还没真正跑起来。"""
+        if self.stop_feedback and self.asked <= self.stop_feedback[0]:
+            return False
         return bool(self.asked) and time.monotonic()-self.asked < 10 and running_task() is None and not assisting()
 
     def stop_assists(self):
@@ -310,6 +313,7 @@ class Hotkeys:
         pressed = down[0] and not self.f10_held
         self.f10_held = down[0]
         if pressed and task is not None and remember_f10(task, started):
+            self.stop_feedback = (time.monotonic(), None)
             cancel_queue()
         if any(win32api.GetAsyncKeyState(k) & 0x8000 for k in
                (win32con.VK_CONTROL, win32con.VK_MENU, win32con.VK_SHIFT, win32con.VK_LWIN)):
@@ -338,7 +342,12 @@ class Hotkeys:
             self.last = None
         action = self.logic.step(time.monotonic(), *down, task is not None or waiting, active())
         if action == 'stop' and (task is not None or active()):  # 切到别的程序时按 F10 不影响实时辅助
+            self.stop_feedback = (time.monotonic(), None)
             self.stopping = True
+        elif self.stop_feedback and task is None and not waiting:
+            requested, finished = self.stop_feedback
+            if finished is None:
+                self.stop_feedback = (requested, time.monotonic())
         self.stop_assists()
         if action == 'start':
             if self.enabled():

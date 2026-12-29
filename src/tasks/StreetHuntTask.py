@@ -14,12 +14,12 @@ class StreetHuntTask(CombatTask):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self.name = '自动刷狼人（实验）'
-        self.description = '去地图上的巡逻点找装成路人的狼人、蜡尸、女妖，揭发并打完。按住 F10 停止。'
+        self.description = '去地图上的巡逻点找装成路人的狼人、蜡尸、女妖，揭发并打完。按 F10 停止。'
         self.instructions = ('从大世界或主菜单开始，先把要打的队伍配好。照「侦破高危人员」的地图一个巡逻点接一个走，'
                              '小地图外圈变红就追过去，按住右键把人对上后揭发，再打完。'
                              '默认只抓，什么都不花；领取次数大于 0 时，打完会走到奖励跟前，花 10 或 20 点空闲行程领古董币。'
                              '一个点附近最多找一分半，没有就去下一个；路上有敌人扑上来就先打完；打不过或认不出画面时停下并写明原因。'
-                             '走路和打斗中窗口失焦、被挡住，手动操作或按住 F10 时停止并松开按键。只能在前台运行。')
+                             '走路和打斗中窗口失焦、被挡住，手动操作或按 F10 停止并松开按键。只能在前台运行。')
         self.default_config.pop(combat.SINGLE, None)  # 街上的战斗都没有倒计时，不需要这个开关
         self.default_config.update({**street_hunt.DEFAULTS, minimap_lock.ALLOW: False, TIMEOUT: 600})
         self.config_type.update({street_hunt.LIMIT: {'min': 0, 'max': 99}, street_hunt.CLAIMS: {'min': 0, 'max': 30},

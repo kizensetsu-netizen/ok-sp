@@ -23,10 +23,10 @@ class WeeklyReviewTask(DailyUnifiedTask):
         BaseTask.__init__(self, *args, **kwargs)
         self.icon = icon('scan')
         self.name = '自动重案回顾'
-        self.description = '从大世界或主菜单开始，检查并挑战重案回顾；选择精力消耗方式后才执行；按住 F10 停止。'
+        self.description = '从大世界或主菜单开始，检查并挑战重案回顾；选择精力消耗方式后才执行；按 F10 停止。'
         self.instructions = ('从大世界或主菜单开始，进入重案回顾并挑战所选阶段。次数用尽时跳过；'
                              '先选择次数消耗或全部消耗，未选择不会挑战或领奖。'
-                             '窗口失焦、遮挡、手动操作或按住 F10 时停止并松开按键。')
+                             '窗口失焦、遮挡、手动操作或按 F10 停止并松开按键。')
         self.default_config.update({
             weekly_review_runner.STAGE_KEY: weekly_review_runner.STAGE,
             **{key: key != combat.FINISH for key in FIGHT},  # 和一键日常里打重案回顾时一样

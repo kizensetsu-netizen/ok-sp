@@ -22,7 +22,7 @@ class HotelTask(CombatTask):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self.name = '希尔伯特旅馆（实验）'
-        self.description = '实验功能。从大世界任何地方开始，支持循环刷取、四层速刷与可选宝箱领奖。按住 F10 停止。'
+        self.description = '实验功能。从大世界任何地方开始，支持循环刷取、四层速刷与可选宝箱领奖。按 F10 停止。'
         self.instructions = ('实验功能，宝箱领奖与四层速刷默认关闭。在大世界任何地方都能启动，停在别的页面会先退出来；请别停在选人页启动，避免登记到错误难度。'
                              '「旅馆自动选人」默认关闭。开启后按主 C 配击破、生存、辅助各一名，先看练度再看搭配。'
                              '跟随队伍时保留已有队伍，新队用灰姑娘。填了「旅馆目标阵容」就以第一位为主控。'
@@ -30,7 +30,7 @@ class HotelTask(CombatTask):
                              '补给房里先回血，再用本局的入住招待券买东西，认不准或买不起就直接去下一间。'
                              '识别到退房结算页后退出，不重新挑战。'
                              '走不进下一扇门时停手等 3 分钟，手动走进去再松开键盘鼠标，就自动接着打。'
-                             '窗口失焦、遮挡、手动操作或按住 F10 时停止并松开按键。')
+                             '窗口失焦、遮挡、手动操作或按 F10 停止并松开按键。')
         for option in (combat.SINGLE, combat.FINISH, combat.OPTIONAL['dodge']):
             self.default_config.pop(option, None)
         self.default_config[hotel_support.AUTO] = True

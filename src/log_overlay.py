@@ -207,7 +207,7 @@ def _build_widget(hwnd_of_game, enabled, keys):
             self.painted = None
             self.timer = QTimer(self)
             self.timer.timeout.connect(self.follow)
-            self.timer.start(250)
+            self.timer.start(80)  # 加上按键轮询的 40 ms，给绘制留出时间
 
         def follow(self):
             global _alert_seen
@@ -246,11 +246,25 @@ def _build_widget(hwnd_of_game, enabled, keys):
                 self.hide()
 
         def _hint(self):
-            from src.overlay_keys import ASSIST, assisting, running_task
+            from src.overlay_keys import ASSIST, HOLD, assisting, running_task
             running = running_task() is not None
-            if running or assisting():
-                return '' if running else ASSIST, (('结束', '长按 F10'), ('关闭小窗', 'F8'))
-            return keys.next_name(), (('开启', '长按 F10'), ('关闭小窗', 'F8'))
+            busy = running or assisting()
+            close = ('关闭小窗', 'F8')
+            now = time.monotonic()
+            if keys.stop_feedback:
+                requested, finished = keys.stop_feedback
+                if finished is None or now - requested < .25:
+                    return '正在停下…', (close,)
+                if not busy and now - finished < 1.5 and not keys.opening():
+                    return '已停止', (close,)
+            if busy:
+                return '' if running else ASSIST, (('', '按 F10 停止'), close)
+            since = keys.logic.since
+            if since:
+                elapsed = now - since
+                progress = '松开即可开始' if elapsed >= HOLD else f'继续按住 {int(elapsed/HOLD*100)}%'
+                return progress, (close,)
+            return keys.next_name(), (('', '长按 F10 开始'), close)
 
         def _quiet(self):
             from src.overlay_keys import assisting, running_task
@@ -374,7 +388,7 @@ def _build_widget(hwnd_of_game, enabled, keys):
                 right = cap.left() - row*.22 - width - row*.5
             painter.setFont(font)
             painter.setPen(QColor('#8FB8FF'))
-            title = (name if name and hints[0][0] == '结束' else f'正在开启：{name}' if keys.opening()
+            title = (name if len(hints) == 1 or (name and hints[0][1] == '按 F10 停止') else f'正在开启：{name}' if keys.opening()
                      else module or (f'准备中：{name}' if name else '准备中'))
             write(head, flags, title_metrics.elidedText(title, Qt.TextElideMode.ElideRight, right-pad))
             if not lines:

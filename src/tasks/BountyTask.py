@@ -11,12 +11,12 @@ class BountyTask(CombatTask):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self.name = '自动悬赏'
-        self.description = '去万事公契栏接悬赏，走到目标跟前打完，再接下一个。不耗精力。按住 F10 停止。'
+        self.description = '去万事公契栏接悬赏，走到目标跟前打完，再接下一个。不耗精力。按 F10 停止。'
         self.instructions = ('从大世界、主菜单、万事公契栏或悬赏缉录开始；手上已有悬赏就先做完它。'
                              '目标在哪由游戏在地图上标出，快速移动过去后照画面里的星标走到跟前，再宣战。'
                              '前置目标有好几个时先挑要打的；只有问话的就去问话、跳过剧情，再把人物身上的线索找齐。'
                              '走不到、打不过或线索没找齐时会停下并写明卡在哪里。'
-                             '窗口短暂失焦或被挡住时等约 6 秒，恢复后接着做；打斗中失焦、手动操作或按住 F10 时停止并松开按键。')
+                             '窗口短暂失焦或被挡住时等约 6 秒，恢复后接着做；打斗中失焦、手动操作或按 F10 停止并松开按键。')
         self.default_config.pop(combat.SINGLE, None)  # 悬赏都没有倒计时，不需要这个开关
         self.default_config.update({**bounty.DEFAULTS, minimap_lock.ALLOW: False, TIMEOUT: 600})  # S 级目标只靠普攻也要打 3 分钟以上
         self.config_type[bounty.LIMIT] = {'min': 0, 'max': 99}
